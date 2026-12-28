@@ -5,12 +5,12 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
-### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, NO MORE FREEZE (image `ios12`, kernel `0151` patched, 2026-12-28)
+### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, WI-FI, NO MORE FREEZE (image `ios14`, kernel `0151` patched, 2026-12-28)
 - **Kernel**: the ready-made `0151` with the Mi 9 parts patched into the binary (no Mac needed): `tools/inject-touch.py` (touch driver of
   patch `0152`, plus `tools/cepheus_pool.c`) and `tools/set-panel-height.py` (2340 lines). Not built from source yet.
 - **Start**: `fastboot boot` only; `boot` is not flashed. Root is the partition renamed `darwin`, the only one the kernel writes.
 - **Boot-args that differ from RMX1931**: `ufsroot=darwin sweetgpufreq=5 sweetusb=0 sweetwifi=0 rmxtouch=0 rmxbattery=0 rmxhaptic=0
-  rmxtorch=0 rmxaudio=0 flamereboot=0 touch_log=1 touch_off_ms=2000 sweetsample=<process names>`.
+  rmxtorch=0 rmxaudio=0 flamereboot=0 touch_log=1 touch_off_ms=2000 sweetsample=<process names>` (`sweetwifi=1` since `ios13`).
 - **Overlay**: `--fresh-root --language pl-PL --drop-job com.apple.fairplayd.H2 --drop-job com.apple.bluetoothd --add-job` with Apple's own
   plists of `com.apple.nanoregistryd` and `com.apple.nanoregistrylaunchd`, the new `hot-idle-xpc`, and Turnip from release `turnip-fix-10`.
 - **Seen on the phone (`ios10`)**: Polish UI, live glass, Control Center with all its tiles and the seven modules we preset; its "+" gallery no
@@ -28,10 +28,16 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   returns -10817 ("Cannot register app extension without MobileInstallation data") while holding `lsd` for about 35 s per call.
   Fix: `tools/relax-widget-caps.py` (61 `Info.plist` files, passed as `--extra`), then one `lsreg -r` as uid 501 about 45 s after boot.
   Only widgets were changed; other extensions that ask for `arm64e` are still skipped.
+- **Wi-Fi (`ios14`, seen on the phone: joins a network, Safari shows online suggestions)**: the ready-made `wland` with this phone's memory map,
+  `tools/set-wland-cepheus.py`: MPSS `0x8e000000+0x9600000`, MSA `0x8bc00000+0x100000`, and a 3 MB rmtfs window. With the 2 MB window (`ios13`)
+  the modem booted (auth 0/0, ready after 100 ms), had its 3 MB request refused and went ERR-FATAL; no `en0`, dead Wi-Fi switch.
+  Firmware: `image/` of the phone's own `modem` partition (modem.*, wlanmdsp.mbn, modemr/modemuw.jsn, bdwlan.*) in `/var/local/fw/modem`, copies of
+  modemst1/2, fsg and fsc in `/var/local/fw/rmtfs` (IMEI: never in git). Boot-arg `sweetwifi=1`.
+  Open there: pages do not load in Safari and Weather gets no data; cause unknown yet.
 - **Touch**: after Android or TWRP the chip reports ghost fingers and then goes silent. Working order: power the phone fully off, then enter
   fastboot with the keys. `touch_off_ms=2000` was in the same boots, so whether the power-off alone is enough is unknown.
 - **GPU pool**: `ios6` ran out of it; 392 MB of idle RAM below 4 GB are added now (`gpoolextra=0` turns that off). The "peak" log lines are wrong with it.
-- **Open**: long-term stability, Wi-Fi, sound, charging and battery level (the 100 % shown is not a reading), blank App Store icon, PosterBoard, modem, camera.
+- **Open**: long-term stability, Safari pages, Weather data, sound, charging and battery level (the 100 % shown is not a reading), blank App Store icon, PosterBoard, modem, camera.
 
 ### `IOS-26-Hot` 6-FIX SPEED, STABILITY & KEYCHAIN PACKAGE VERIFIED ON RMX1931 (`hot0151d`, kernel `0151`, 2026-10-29)
 - **Kernel**: Untouched GitHub Actions CI artifact from `xnu.yml` run `40771498371` (`37dd646`, kernel `0151`), saved at `work/boot/kernel-26-0151` (`xnu-12377.121.6`).
