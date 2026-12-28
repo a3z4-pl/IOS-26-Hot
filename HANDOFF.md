@@ -5,7 +5,7 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
-### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, NO MORE FREEZE (image `ios10`, kernel `0151` patched, 2026-12-28)
+### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, NO MORE FREEZE (image `ios12`, kernel `0151` patched, 2026-12-28)
 - **Kernel**: the ready-made `0151` with the Mi 9 parts patched into the binary (no Mac needed): `tools/inject-touch.py` (touch driver of
   patch `0152`, plus `tools/cepheus_pool.c`) and `tools/set-panel-height.py` (2340 lines). Not built from source yet.
 - **Start**: `fastboot boot` only; `boot` is not flashed. Root is the partition renamed `darwin`, the only one the kernel writes.
@@ -22,10 +22,16 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 - **Not separated**: `nanoregistryd` and the answering `hot-idle-xpc` went in together, so which of the two was needed is unknown.
 - **Control Center modules**: 54 modules ask for `arm64e` in `UIRequiredDeviceCapabilities` and are refused here; with corrected `Info.plist` files
   they appear. A phone that ran without them has saved an empty layout: delete `/private/var/mobile/Library/ControlCenter/ControlsIconState.plist` once (`--rm`).
+- **Wallpaper (`ios11`, seen on the phone)**: `--wallpaper PNG --wallpaper-size 1125x2436`. PosterBoard still crashes: do not open "Edit wallpaper".
+- **Widgets (`ios12`, seen on the phone)**: Batteries, Calendar, Weather and News draw (network content is missing without Wi-Fi). Before that they
+  were blank: installd's log says `Ignoring app extension ... not applicable to this device's capabilities ... arm64e = 0`, and `lsreg -p APPEX`
+  returns -10817 ("Cannot register app extension without MobileInstallation data") while holding `lsd` for about 35 s per call.
+  Fix: `tools/relax-widget-caps.py` (61 `Info.plist` files, passed as `--extra`), then one `lsreg -r` as uid 501 about 45 s after boot.
+  Only widgets were changed; other extensions that ask for `arm64e` are still skipped.
 - **Touch**: after Android or TWRP the chip reports ghost fingers and then goes silent. Working order: power the phone fully off, then enter
   fastboot with the keys. `touch_off_ms=2000` was in the same boots, so whether the power-off alone is enough is unknown.
 - **GPU pool**: `ios6` ran out of it; 392 MB of idle RAM below 4 GB are added now (`gpoolextra=0` turns that off). The "peak" log lines are wrong with it.
-- **Open**: long-term stability, Wi-Fi, sound, charging and battery level, blank App Store and Battery icons, widgets, modem, camera.
+- **Open**: long-term stability, Wi-Fi, sound, charging and battery level (the 100 % shown is not a reading), blank App Store icon, PosterBoard, modem, camera.
 
 ### `IOS-26-Hot` 6-FIX SPEED, STABILITY & KEYCHAIN PACKAGE VERIFIED ON RMX1931 (`hot0151d`, kernel `0151`, 2026-10-29)
 - **Kernel**: Untouched GitHub Actions CI artifact from `xnu.yml` run `40771498371` (`37dd646`, kernel `0151`), saved at `work/boot/kernel-26-0151` (`xnu-12377.121.6`).
