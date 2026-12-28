@@ -33,12 +33,15 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   the modem booted (auth 0/0, ready after 100 ms), had its 3 MB request refused and went ERR-FATAL; no `en0`, dead Wi-Fi switch.
   Firmware: `image/` of the phone's own `modem` partition (modem.*, wlanmdsp.mbn, modemr/modemuw.jsn, bdwlan.*) in `/var/local/fw/modem`, copies of
   modemst1/2, fsg and fsc in `/var/local/fw/rmtfs` (IMEI: never in git). Boot-arg `sweetwifi=1`.
-- **Networks are remembered (`ios18`, seen on the phone: after a restart it joined by itself, 105 s of kernel time)**: `tools/set-assoc-event.py`, two parts.
+- **Networks are remembered (`ios18`, seen on the phone: after a restart it joined without the password, but only after the user opened
+  Settings -> Wi-Fi, 105 s of kernel time)**: `tools/set-assoc-event.py`, two parts.
   (1) Event 9 (ASSOC_DONE) was posted with no payload. IO80211's `_dispatchAsyncAssocEvent` reads 460 bytes from it (ten 44-byte entries, then words at
   440, 448, 452, 456; if the last is 0 it asks ASSOCIATE_RESULT), got its own 0xAA filling, and returned -3902 "Failed to join". (2) With the payload the
   event was over 288 bytes, one mbuf, and `kev_post_msg_internal` dropped it silently: `ios17` never heard of the join, and about 40 s later the user saw
   a false "wrong password". Now such messages get a 2 KB cluster. Result: `gets 21 (ASSOCIATE_RESULT), value 1`, one known network, a new keychain item.
   Not specific to the Mi 9. In source: `post(EVENT_ASSOC_DONE, zeros, 460)` and the cluster in `bsd/kern/kern_event.c`.
+  **Open: no join in the background.** wifid's own auto-join scans (type 2, 37 channels, at 60, 65, 77 and 88 s) ran and `wland` heard the network from
+  the first scan on (-77 to -80 dBm), yet no ASSOCIATE (20) came until Settings had scanned (type 1, at 100 and 101 s). Reason not known yet.
   Seen once and not explained: in `ios17` the access point ended the link 36 s after the join, reason 7.
 - **Metal refused at random (blank Safari pages, MapKit snapshots, Spotlight)**: Turnip opens the GPU client, reads its address window, closes it, and
   opens it again for the logical device; if another process opened or closed a client in between, the window differs and the first BoMap fails
