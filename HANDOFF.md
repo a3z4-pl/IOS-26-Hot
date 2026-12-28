@@ -5,6 +5,28 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, NO MORE FREEZE (image `ios10`, kernel `0151` patched, 2026-12-28)
+- **Kernel**: the ready-made `0151` with the Mi 9 parts patched into the binary (no Mac needed): `tools/inject-touch.py` (touch driver of
+  patch `0152`, plus `tools/cepheus_pool.c`) and `tools/set-panel-height.py` (2340 lines). Not built from source yet.
+- **Start**: `fastboot boot` only; `boot` is not flashed. Root is the partition renamed `darwin`, the only one the kernel writes.
+- **Boot-args that differ from RMX1931**: `ufsroot=darwin sweetgpufreq=5 sweetusb=0 sweetwifi=0 rmxtouch=0 rmxbattery=0 rmxhaptic=0
+  rmxtorch=0 rmxaudio=0 flamereboot=0 touch_log=1 touch_off_ms=2000 sweetsample=<process names>`.
+- **Overlay**: `--fresh-root --language pl-PL --drop-job com.apple.fairplayd.H2 --drop-job com.apple.bluetoothd --add-job` with Apple's own
+  plists of `com.apple.nanoregistryd` and `com.apple.nanoregistrylaunchd`, the new `hot-idle-xpc`, and Turnip from release `turnip-fix-10`.
+- **Seen on the phone (`ios10`)**: Polish UI, live glass, Control Center with all its tiles and the seven modules we preset; its "+" gallery no
+  longer freezes the UI (`ios6`, `ios7` and `ios8` all froze there or shortly after).
+- **Seen in the logs of the frozen boots (kernel stack samples, `sweetsample=`)**: `timed`, `dasd`, `donotdisturbd` and `contextstored` were stuck
+  in `NRRegistryClient`; `locationd` and `chronod` waited on them; `chronod` also waited in `+[DASession getDevicesWithFlags:session:error:]`,
+  served by the old `hot-idle-xpc`, which never answered; in `ios6` and `ios7` SpringBoard's main thread waited on `chronod`.
+  `ios8`, without `fairplayd.H2` and `bluetoothd` alone, still froze.
+- **Not separated**: `nanoregistryd` and the answering `hot-idle-xpc` went in together, so which of the two was needed is unknown.
+- **Control Center modules**: 54 modules ask for `arm64e` in `UIRequiredDeviceCapabilities` and are refused here; with corrected `Info.plist` files
+  they appear. A phone that ran without them has saved an empty layout: delete `/private/var/mobile/Library/ControlCenter/ControlsIconState.plist` once (`--rm`).
+- **Touch**: after Android or TWRP the chip reports ghost fingers and then goes silent. Working order: power the phone fully off, then enter
+  fastboot with the keys. `touch_off_ms=2000` was in the same boots, so whether the power-off alone is enough is unknown.
+- **GPU pool**: `ios6` ran out of it; 392 MB of idle RAM below 4 GB are added now (`gpoolextra=0` turns that off). The "peak" log lines are wrong with it.
+- **Open**: long-term stability, Wi-Fi, sound, charging and battery level, blank App Store and Battery icons, widgets, modem, camera.
+
 ### `IOS-26-Hot` 6-FIX SPEED, STABILITY & KEYCHAIN PACKAGE VERIFIED ON RMX1931 (`hot0151d`, kernel `0151`, 2026-10-29)
 - **Kernel**: Untouched GitHub Actions CI artifact from `xnu.yml` run `40771498371` (`37dd646`, kernel `0151`), saved at `work/boot/kernel-26-0151` (`xnu-12377.121.6`).
 - **Userland & `HotMetal2`**: Untouched GitHub Actions CI artifact from `userland.yml` run `40799671114` (`a8c7bfc`), staged via `tools/make-ios26-overlay.py` (`--hotmetal2`, `--wallpaper-size 1125x2499`, `--timezone Asia/Kolkata`, `--enable-cellular`, `--enable-adsp`, `--wland-wrapper /private/var/local/bin/hot-bootprep`, `--mtl2-clients "*\n-chronod\n-cameracaptured\n-WidgetRenderer_Default\n-PosterBoard"`).

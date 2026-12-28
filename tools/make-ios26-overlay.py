@@ -493,6 +493,16 @@ def main():
                          '(dropbear is not started: no key is installed, and root has the default password)')
     ap.add_argument('--selftest-bin', help='optional compiled arm64 self-test Mach-O for guarded test boots')
     ap.add_argument('--selftest-script', help='optional bring-up self-test shell script for guarded test boots')
+    ap.add_argument('--drop-job', action='append', default=[],
+                    help='LaunchDaemon label to take out of launchd.plist (repeatable): for a daemon that keeps exiting, '
+                         'whose clients would wait forever for an answer (without the job their lookup fails at once)')
+    ap.add_argument('--add-job', action='append', default=[],
+                    help='plist of a LaunchDaemon to put back into launchd.plist (repeatable), e.g. Apple\'s own '
+                         'com.apple.nanoregistryd.plist: without it NanoRegistry\'s clients (timed, dasd, donotdisturbd, '
+                         'contextstored) deadlock, and SpringBoard with them')
+    ap.add_argument('--rm', action='append', default=[],
+                    help='file to delete on the phone when this overlay is applied (repeatable)')
+    ap.add_argument('--language', help='system language and region, e.g. pl-PL (default: as in the root image)')
     ap.add_argument('--extra', action='append', default=[],
                     help='extra file SRC:DST[:OCTAL_MODE] to include in the overlay (repeatable)')
     args = ap.parse_args()
@@ -616,6 +626,18 @@ def main():
     renamed, removed = tweaks.clean_launchd_plist(plist)
 
     jobs = plist['LaunchDaemons']
+    for label in args.drop_job:
+        found = [k for k, v in jobs.items() if isinstance(v, dict) and v.get('Label') == label]
+        if len(found) != 1:
+            raise RuntimeError(f'--drop-job {label}: {len(found)} jobs with this label')
+        del jobs[found[0]]
+    for path in args.add_job:
+        with open(path, 'rb') as f:
+            job = plistlib.load(f)
+        key = f"/System/Library/LaunchDaemons/{job['Label']}.plist"
+        if key in jobs:
+            raise RuntimeError(f'--add-job {path}: {key} is there already')
+        jobs[key] = job
     # Ensure backboardd never selects a 10-bit b3a8 / compressed swapchain on Boot #1
     # before SweetMetal2.bundle loads (+2.6 s after IOMFB open).
     bb_key = '/System/Library/LaunchDaemons/com.apple.backboardd.plist'
@@ -951,6 +973,11 @@ def main():
                 'TimeZone': tz_name,
             })
 
+        if args.language:
+            mobile_global_prefs.update({
+                'AppleLanguages': [args.language] + ([] if args.language.startswith('en') else ['en']),
+                'AppleLocale': args.language.replace('-', '_'),
+            })
         add_ustar_bytes(tf, 'private/var/mobile/Library/Preferences/.GlobalPreferences.plist',
                         plistlib.dumps(mobile_global_prefs, fmt=plistlib.FMT_BINARY),
                         mode=0o644, uid=MOBILE_UID, gid=MOBILE_UID)
@@ -1196,6 +1223,7 @@ def main():
                 'private/var/local/selftest.log',
                 'private/var/local/mcm.log',
             ])
+        rm_paths = list(rm_paths) + [p.lstrip('/') for p in args.rm]
         if rm_paths:
             add_ustar_bytes(tf, '.sweet-rm', ('\n'.join(rm_paths) + '\n').encode('ascii'), mode=0o644)
 

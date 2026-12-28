@@ -77,6 +77,14 @@ def main():
     else:
         part = open(PATCH).read().split('+++ b/bsd/dev/cepheus_touch.c\n')[1].split('\ndiff --git')[0]
         source = '\n'.join(l[1:] for l in part.split('\n') if l.startswith('+')) + '\n'
+    # the Mi 9's extra memory for the GPU pool rides along: same hook, before anything opens the GPU
+    entry_line = 'void\ncepheus_touch_init(void)\n{\n'
+    assert source.count(entry_line) == 1
+    pool = open(os.path.join(HERE, 'cepheus_pool.c')).read()
+    head, tail = source.split(entry_line)
+    tail = tail.replace('\tPE_parse_boot_argn("ceptouch"', '\tcepheus_pool_init();\n\tPE_parse_boot_argn("ceptouch"', 1)
+    assert 'cepheus_pool_init();' in tail
+    source = head + pool + entry_line + tail
     K, D = MachO(open(kernel, 'rb').read()), compile_driver(source)
     ksym = {}
     for name, t, _, v in K.sym:
