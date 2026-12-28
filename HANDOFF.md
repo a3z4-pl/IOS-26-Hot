@@ -5,7 +5,7 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
-### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, WI-FI, NO MORE FREEZE (image `ios18`, kernel `0151` patched, 2026-12-28)
+### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, WI-FI, NO MORE FREEZE (image `mios20`, kernel `0151` patched, 2026-12-28)
 - **Kernel**: the ready-made `0151` with the Mi 9 parts patched into the binary (no Mac needed): `tools/inject-touch.py` (touch driver of
   patch `0152`, plus `tools/cepheus_pool.c`) and `tools/set-panel-height.py` (2340 lines). Not built from source yet.
 - **Start**: `fastboot boot` only; `boot` is not flashed. Root is the partition renamed `darwin`, the only one the kernel writes.
@@ -40,14 +40,22 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   event was over 288 bytes, one mbuf, and `kev_post_msg_internal` dropped it silently: `ios17` never heard of the join, and about 40 s later the user saw
   a false "wrong password". Now such messages get a 2 KB cluster. Result: `gets 21 (ASSOCIATE_RESULT), value 1`, one known network, a new keychain item.
   Not specific to the Mi 9. In source: `post(EVENT_ASSOC_DONE, zeros, 460)` and the cluster in `bsd/kern/kern_event.c`.
-  **Open: no join in the background.** wifid's own auto-join scans (type 2, 37 channels, at 60, 65, 77 and 88 s) ran and `wland` heard the network from
-  the first scan on (-77 to -80 dBm), yet no ASSOCIATE (20) came until Settings had scanned (type 1, at 100 and 101 s). Reason not known yet.
+- **Joining in the background (`mios20`, seen in the logs: link up about 40 s after boot, Settings not opened)**: `tools/set-rssi-bounds.py`. wifid asks
+  APPLE80211_IOC_RSSI_BOUNDS (106; version, min, max, threshold) once at start; the kernel refused it, the threshold stayed 0 dBm, and auto-join turned
+  the known network down as "Below minimum RSSI threshold" at any strength (-50 to -79 dBm in `ios19`). Now answered with -90, -50, threshold -85.
+  Not specific to the Mi 9.
   Seen once and not explained: in `ios17` the access point ended the link 36 s after the join, reason 7.
 - **Metal refused at random (blank Safari pages, MapKit snapshots, Spotlight)**: Turnip opens the GPU client, reads its address window, closes it, and
   opens it again for the logical device; if another process opened or closed a client in between, the window differs and the first BoMap fails
   (`tu_device.cc:3041: BO init`, `device refused ... OutOfMemory(Device)`). `tools/set-turnip-keep-open.py` skips that close. m2vtest, 7 at once on the
   phone: 8 of 35 failed before, 0 of 35 after (and 0 of 30 in another run). With it example.com and a full Wikipedia page draw in Safari. This is not
   specific to the Mi 9.
+- **GPU memory (`mios20`)**: with the 1336 MB pool full, `backboardd` and `com.apple.WebKit.GPU` were refused thousands of times and Safari drew black
+  pages. `mkadt.py --gpu-high` keeps the top 512 MB of RAM (0x1dcc00000) from XNU and `tools/cepheus_pool.c` gives them to the pool (1848 MB). After the
+  start: no refusals, wp.pl draws. hotdiag's pool numbers do not count the added ranges. Behaviour over hours is not known.
+- **Battery**: iOS shows a made-up 100% (`rmxbattery=0`). `phone/tools/cepheus-battery.c` reads the PM8150B gauge through `/dev/pmem` (reads only; the keys
+  driver shares the SPMI observer, so an answer counts only if the command register still holds our command). First readings: 59%, and on a PC port
+  (SDP, 500 mA limit) the battery still LOSES 0.3 to 1.3 A. A wall charger has not been tried under iOS.
 - **Weather app**: no data. Its token request needs a FairPlay/Mescal signature (`AMSFairPlayGetHardwareInfo -42184`), which only Apple hardware has; left alone.
 - **Touch**: after Android or TWRP the chip reports ghost fingers and then goes silent. Working order: power the phone fully off, then enter
   fastboot with the keys. `touch_off_ms=2000` was in the same boots, so whether the power-off alone is enough is unknown.

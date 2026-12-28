@@ -22,6 +22,8 @@ MEM_SIZE = 0x3d000000
 # big, 0xc0000000, so XNU takes 0x1_00000000 up (same size as on the Redmi).
 HIGH_PHYS_BASE = 0x100000000
 HIGH_MEM_SIZE = 0xfcc00000
+# --gpu-high (Mi 9): the top 512 MB of that stay out of XNU's hands, for the GPU pool (tools/cepheus_pool.c)
+GPU_HIGH_SIZE = 0x20000000
 # Actual physical LPDDR4X address range for XNU's gDramBase/gDramSize
 # (is_dram_addr() in pmap_map_bd_with_options / wimg_to_pte and pmap_first_pnum).
 # Must cover all physical RAM regions mapped as Write-Combine (0x9d000000 fbcon,
@@ -144,6 +146,9 @@ def build(seed=None, qemu=False, highmem=False, d22ap=False, canvas_height=2436,
           one_cpu=False):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     phys_base, mem_size = (HIGH_PHYS_BASE, HIGH_MEM_SIZE) if highmem else (PHYS_BASE, MEM_SIZE)
+    if '--gpu-high' in sys.argv:
+        assert highmem
+        mem_size -= GPU_HIGH_SIZE
     dram_base, dram_size = (QEMU_DRAM_BASE, QEMU_DRAM_SIZE) if qemu else (DRAM_BASE, DRAM_SIZE)
     gicd, gicr, timebase = (QEMU_GICD, QEMU_GICR, QEMU_TIMEBASE) if qemu else (GICD, GICR, TIMEBASE)
     # XNU 12377 requires four SHA-512 blocks from PE_get_random_seed;
