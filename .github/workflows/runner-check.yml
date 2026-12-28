@@ -1,0 +1,16 @@
+name: runner-check
+on:
+  push:
+    branches: ["ci/**"]
+    paths: [".github/workflows/runner-check.yml"]
+permissions: {}
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 3
+    steps:
+      - run: uname -a; sw_vers 2>/dev/null; ls -d /Applications/Xcode*.app 2>/dev/null || true
