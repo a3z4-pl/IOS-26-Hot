@@ -69,7 +69,9 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 - **Port 2223 (`mios21`)**: the file and command server has no password and listened on every interface, so with Wi-Fi up the whole network had root
   file access. `tools/set-files-local.py` binds it to 127.0.0.1 (from the PC: connection refused); use SSH `-L 2223:127.0.0.1:2223`. Not specific to the Mi 9.
 - **Charging**: `cepheus-battery laduj` keeps the input limit (only register 0x1370) at 1600, 1500 or 500 mA depending on the port. Wall charger: about
-  +0.9 A into the battery. PC USB-C port that advertises 3 A: +0.2 A with the screen on. As a launchd job (`laduj usluga`): built, not yet started on the phone.
+  +0.9 A into the battery. PC USB-C port that advertises 3 A: +0.2 A with the screen on. As a launchd job (`laduj usluga`) it starts by itself (seen after the second `mios21` start).
+- **Touch again after TWRP**: `mios21` started straight from TWRP gave six ghost fingers and then silence, also with `touch_off_ms=2000`, so that
+  alone is not enough. After a full power-off the next start had none. The Fastboot page on the home screen works: fastboot after about 90 s.
 - **Phone dropped to fastboot by itself once (`mios20`)**: during repeated `pstack` on backboardd. The kernel log ends without a panic; cause not known.
 - **Weather app**: no data. Its token request needs a FairPlay/Mescal signature (`AMSFairPlayGetHardwareInfo -42184`), which only Apple hardware has; left alone.
 - **Touch**: after Android or TWRP the chip reports ghost fingers and then goes silent. Working order: power the phone fully off, then enter
