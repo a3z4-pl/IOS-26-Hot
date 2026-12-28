@@ -5,7 +5,7 @@ Only what the early boot path actually reads (see ios-sweet's NOTES.md); every
 MMIO address comes from the SM8150 live FDT. Defaults to iPhone 11 Pro
 (iPhone12,3 / D421AP, A13 Bionic Cebu 0x8030) for iOS 26; pass --d22ap for
 legacy iPhone X (iPhone10,3 / D22AP, A11 0x8015) iOS 16 builds.
-Usage:  mkadt.py OUT.adt [--dump] [--qemu] [--highmem] [--d22ap] [--canvas-height N] [--baseband]
+Usage:  mkadt.py OUT.adt [--dump] [--qemu] [--highmem] [--d22ap] [--canvas-height N] [--baseband] [--one-cpu]
 """
 import hashlib, os, struct, sys
 
@@ -140,7 +140,8 @@ def node(name, props=(), children=()):
     return n
 
 
-def build(seed=None, qemu=False, highmem=False, d22ap=False, canvas_height=2436, baseband=False):
+def build(seed=None, qemu=False, highmem=False, d22ap=False, canvas_height=2436, baseband=False,
+          one_cpu=False):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     phys_base, mem_size = (HIGH_PHYS_BASE, HIGH_MEM_SIZE) if highmem else (PHYS_BASE, MEM_SIZE)
     dram_base, dram_size = (QEMU_DRAM_BASE, QEMU_DRAM_SIZE) if qemu else (DRAM_BASE, DRAM_SIZE)
@@ -239,10 +240,12 @@ def build(seed=None, qemu=False, highmem=False, d22ap=False, canvas_height=2436,
     # Single-CPU QEMU uses 'P' (cluster 0) so recount's 1-element RCT_TOPO_CPU_KIND
     # array indexes RCT_CPU_PERFORMANCE (0) instead of RCT_CPU_EFFICIENCY (1).
     cpu_nodes = []
-    for core in range(1 if qemu else 8):
-        is_p = (not qemu) and (core >= 4)
+    # cpus=1 on hardware (--one-cpu) needs the same, or every update of the track lands past its zone element.
+    single = qemu or one_cpu
+    for core in range(1 if single else 8):
+        is_p = (not single) and (core >= 4)
         cluster_id = 1 if is_p else 0
-        cluster_type = ord('P') if (qemu or is_p) else ord('E')
+        cluster_type = ord('P') if (single or is_p) else ord('E')
         cluster_core_id = (core - 4) if is_p else core
         cpu_nodes.append(node(f'cpu{core}', [
             ph(),
@@ -409,6 +412,7 @@ if __name__ == '__main__':
         d22ap='--d22ap' in sys.argv,
         canvas_height=canvas_h,
         baseband='--baseband' in sys.argv,
+        one_cpu='--one-cpu' in sys.argv,
     )
     blob = adt.serialize(root)
     open(sys.argv[1], 'wb').write(blob)
