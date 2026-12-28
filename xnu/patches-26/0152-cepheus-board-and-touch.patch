@@ -12,15 +12,15 @@ index e083ec3..1a2fb0f 100644
  bsd/dev/rmx1931_torch.c			standard
 diff --git a/bsd/dev/cepheus_touch.c b/bsd/dev/cepheus_touch.c
 new file mode 100644
-index 0000000..182a1cb
+index 0000000..fdeee71
 --- /dev/null
 +++ b/bsd/dev/cepheus_touch.c
-@@ -0,0 +1,812 @@
+@@ -0,0 +1,819 @@
 +/*
 + * The touch screen of the Xiaomi Mi 9 (cepheus): an STMicroelectronics FingerTip (FTM5, "st,fts") at
 + * I2C address 0x49 on GPIO55/56 (bit-banged), reset GPIO12, interrupt GPIO122, 1.8 V I/O behind GPIO84,
 + * analog supply PM8150L LDO1. Boot-args: ceptouch=0 off, touch_flip, touch_poll_us, touch_cycle, touch_off_ms,
-+ * touch_recover.
++ * touch_recover, touch_log.
 + *
 + * Ported from HakiOS (drivers/input/hakios.stfts.c, github.com/oosexgang/hakios-xnu-kernel and its
 + * cepheus port), Apple Public Source License 2.0. Changes: touches go to SweetHID, the analog supply
@@ -364,17 +364,23 @@ index 0000000..182a1cb
 +#define MAX_TOUCHES             10
 +
 +static uint32_t flip;
-+
-+static void
-+post(uint32_t id, bool down, uint32_t x, uint32_t y)
-+{
-+	sweet_hid_touch((int)id, down, (int)(x * (MAX_X - 1) / 65535), (int)(y * (MAX_Y - 1) / 65535));
-+}
++static uint32_t log_touches;      /* touch_log=1: every finger that lands or lifts, on the console */
 +
 +static struct {
 +	bool down;
 +	uint32_t x, y;
 +} contact[16];
++
++static void
++post(uint32_t id, bool down, uint32_t x, uint32_t y)
++{
++	int px = (int)(x * (MAX_X - 1) / 65535), py = (int)(y * (MAX_Y - 1) / 65535);
++
++	if (log_touches && (!down || !contact[id].down)) {
++		printf("stfts: finger %u %s at %d, %d\n", id, down ? "down" : "up", px, py);
++	}
++	sweet_hid_touch((int)id, down, px, py);
++}
 +static struct {
 +	uint32_t events, touches, readies, errors, statuses, others, failed, last_x, last_y, recoveries, recals;
 +} seen;
@@ -823,6 +829,7 @@ index 0000000..182a1cb
 +		return;
 +	}
 +	PE_parse_boot_argn("touch_flip", &flip, sizeof(flip));
++	PE_parse_boot_argn("touch_log", &log_touches, sizeof(log_touches));
 +	if (kernel_thread_start(stfts_thread, NULL, &thread) == KERN_SUCCESS) {
 +		thread_deallocate(thread);
 +	}

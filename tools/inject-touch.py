@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Put the Mi 9 touch driver (cepheus_touch.c from xnu/patches-26/0152) into a prebuilt SWEET kernel.
+
+  inject-touch.py KERNEL OUT [--source cepheus_touch.c]
+
+For when no Mac is at hand to build the kernel. The driver is compiled here with clang, and its code
+replaces that of the flame/sweet/RMX1931 touch drivers (other phones' hardware); its variables go to the
+zero-filled slack behind __DATA,__common. bsd_init's call of rmx1931_audio_init (also other hardware)
+becomes the call of cepheus_touch_init, and the calls of the replaced drivers become NOPs. Everything the
+script relies on is checked against the kernel, and it stops when anything differs.
+"""
+import os, re, struct, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PATCH = os.path.join(HERE, '../xnu/patches-26/0152-cepheus-board-and-touch.patch')
+FIRST, KEEP = '_sweet_touch_init', '_rmx_abort'     # the code replaced: from FIRST up to KEEP (still used)
+REPLACED = ('_sweet_touch_init', '_sweet_fts_init', '_rmx1931_touch_init')
+HOOK = '_rmx1931_audio_init'
+NOP = 0xd503201f
+
+
+class MachO:
+    def __init__(self, data):
+        self.b, self.seg, self.sect, self.sym = bytearray(data), [], [], []
+        magic, _, _, _, n = struct.unpack_from('<5I', data)
+        assert magic == 0xfeedfacf
+        o = 32
+        for _ in range(n):
+            c, s = struct.unpack_from('<II', data, o)
+            if c == 0x19:
+                va, vs, fo, fs, _, _, ns, _ = struct.unpack_from('<4Q4I', data, o + 24)
+                self.seg.append((data[o + 8:o + 24].rstrip(b'\0').decode(), va, vs, fo, fs))
+                for q in range(o + 72, o + 72 + 80 * ns, 80):
+                    a, z = struct.unpack_from('<2Q', data, q + 32)
+                    off, al, ro, nr, fl = struct.unpack_from('<5I', data, q + 48)
+                    self.sect.append(dict(name=data[q:q + 16].rstrip(b'\0').decode(), addr=a, size=z, off=off,
+                                          align=1 << al, rel=ro, nrel=nr, zero=(fl & 0xff) == 1))
+            elif c == 2:
+                so, ns, st, _ = struct.unpack_from('<4I', data, o + 8)
+                for q in range(so, so + 16 * ns, 16):
+                    x, t, sc, _, v = struct.unpack_from('<IBBHQ', data, q)
+                    self.sym.append((data[st + x:data.index(b'\0', st + x)].decode(), t, sc, v))
+            o += s
+
+    def off(self, va):
+        for _, a, _, fo, fs in self.seg:
+            if a <= va < a + fs:
+                return fo + va - a
+        raise SystemExit(f'{va:#x} is not in the file')
+
+    def word(self, va, new=None):
+        o = self.off(va)
+        if new is not None:
+            struct.pack_into('<I', self.b, o, new)
+        return struct.unpack_from('<I', self.b, o)[0]
+
+
+def compile_driver(source):
+    out = tempfile.mkstemp(suffix='.o')[1]
+    inc = os.path.join(HERE, 'kstub')
+    text = re.sub(r'#include <[^>]+>', '', source)
+    p = subprocess.run(['clang', '--target=arm64-apple-ios', '-O2', '-ffreestanding', '-fno-builtin',
+                        '-fno-stack-protector', '-mgeneral-regs-only', '-fno-common', '-Wall', '-Werror=implicit',
+                        '-mllvm', '-enable-machine-outliner=never', '-DARM64_BOARD_CONFIG_SWEET',
+                        '-include', os.path.join(inc, 'all.h'), '-x', 'c', '-c', '-', '-o', out],
+                       input=text, text=True)
+    p.check_returncode()
+    data = open(out, 'rb').read()
+    os.unlink(out)
+    return MachO(data)
+
+
+def main():
+    kernel, out = sys.argv[1:3]
+    if '--source' in sys.argv:
+        source = open(sys.argv[sys.argv.index('--source') + 1]).read()
+    else:
+        part = open(PATCH).read().split('+++ b/bsd/dev/cepheus_touch.c\n')[1].split('\ndiff --git')[0]
+        source = '\n'.join(l[1:] for l in part.split('\n') if l.startswith('+')) + '\n'
+    K, D = MachO(open(kernel, 'rb').read()), compile_driver(source)
+    ksym = {}
+    for name, t, _, v in K.sym:
+        if not t & 0xe0 and v:
+            ksym.setdefault(name, set()).add(v)
+
+    def ks(name):
+        assert len(ksym.get(name, ())) == 1, f'{name}: {len(ksym.get(name, ()))} symbols in the kernel'
+        return next(iter(ksym[name]))
+
+    lo, hi = ks(FIRST), ks(KEEP)
+    text = next(s for s in K.seg if s[0] == '__TEXT_EXEC')
+    assert text[1] <= lo < hi < text[1] + text[4]
+    data = next(s for s in K.seg if s[0] == '__DATA')
+    used = max(s['addr'] + s['size'] for s in K.sect if data[1] <= s['addr'] < data[1] + data[2])
+    dlo, dhi = (used + 255) & ~255, data[1] + data[2]
+    assert dlo > data[1] + data[4], 'the slack is not zero-filled'
+
+    # nothing outside may enter the replaced code, except the calls that are taken out below
+    words = struct.unpack_from(f'<{text[4] // 4}I', K.b, text[3])
+    calls, hook = [], []
+    for i, w in enumerate(words):
+        pc = text[1] + 4 * i
+        d = None
+        if w >> 26 in (5, 37):
+            d = ((w & 0x3ffffff) ^ 0x2000000) - 0x2000000
+        elif (w >> 24) & 0xfe == 0x54 or (w >> 25) & 0x3f == 0x1a:
+            d = (((w >> 5) & 0x7ffff) ^ 0x40000) - 0x40000
+        elif (w >> 25) & 0x3f == 0x1b:
+            d = (((w >> 5) & 0x3fff) ^ 0x2000) - 0x2000
+        if d is None:
+            continue
+        to = pc + 4 * d
+        if to == ks(HOOK):
+            hook.append((pc, w))
+        if lo <= to < hi and not lo <= pc < hi:
+            assert w >> 26 == 37 and to in [ks(n) for n in REPLACED], f'{pc:#x} enters the replaced code at {to:#x}'
+            calls.append(pc)
+    assert len(calls) == len(REPLACED), calls
+    assert len(hook) == 1 and hook[0][1] >> 26 == 37, hook
+
+    # layout: code and constants over the old drivers, variables (which must start as zero) in the slack
+    # and variables with a starting value go behind __DATA,__data, where the file has padding before __percpu
+    kd = next(s for s in K.sect if s['name'] == '__data' and data[1] <= s['addr'] < data[1] + data[2])
+    ilo = (kd['addr'] + kd['size'] + 255) & ~255
+    ihi = min(s['addr'] for s in K.sect if s['addr'] >= kd['addr'] + kd['size'])
+    assert ilo < ihi and not any(K.b[K.off(ilo):K.off(ihi - 1) + 1]), 'no padding behind __data'
+    at, ta, da, ia = [], lo, dlo, ilo
+    for s in D.sect:
+        body = bytes(D.b[s['off']:s['off'] + s['size']]) if not s['zero'] else b''
+        al = max(s['align'], 16)
+        if s['name'] in ('__compact_unwind', '__eh_frame'):
+            at.append(None)
+        elif s['name'] == '__data':
+            assert not s['nrel'], 'a pointer in __data'
+            ia = (ia + al - 1) & -al; at.append(ia); ia += s['size']
+        elif s['zero']:
+            da = (da + al - 1) & -al; at.append(da); da += s['size']
+        else:
+            assert s['name'] in ('__text', '__cstring', '__const', '__literal4', '__literal8', '__literal16'), s['name']
+            ta = (ta + al - 1) & -al; at.append(ta); ta += s['size']
+    assert ta <= hi and da <= dhi and ia <= ihi, 'no room'
+
+    def resolve(i):
+        name, t, sc, v = D.sym[i]
+        return ks(name) if t & 0x0e == 0 else at[sc - 1] + v - D.sect[sc - 1]['addr']
+
+    K.b[K.off(lo):K.off(lo) + hi - lo] = struct.pack('<I', 0xd4200000) * ((hi - lo) // 4)     # brk: never run
+    for s, base in zip(D.sect, at):
+        if base is None or s['zero']:
+            continue
+        code, add = bytearray(D.b[s['off']:s['off'] + s['size']]), 0
+        for q in range(s['rel'], s['rel'] + 8 * s['nrel'], 8):
+            where, r = struct.unpack_from('<iI', D.b, q)
+            sym, pcrel, length, ext, typ = r & 0xffffff, r >> 24 & 1, r >> 25 & 3, r >> 27 & 1, r >> 28
+            if typ == 10:       # ARM64_RELOC_ADDEND, for the next one
+                add = (sym ^ 0x800000) - 0x800000
+                continue
+            assert ext and length == 2, 'a relocation this script does not know'
+            to, pc = resolve(sym) + add, base + where
+            w, add = struct.unpack_from('<I', code, where)[0], 0
+            if typ == 2:        # BRANCH26
+                d = (to - pc) >> 2
+                assert -1 << 25 <= d < 1 << 25 and not to & 3
+                w = w & 0xfc000000 | d & 0x3ffffff
+            elif typ in (3, 5):  # PAGE21, GOT_LOAD_PAGE21
+                d = (to >> 12) - (pc >> 12)
+                assert -1 << 20 <= d < 1 << 20
+                w = w & 0x9f00001f | (d & 3) << 29 | (d >> 2 & 0x7ffff) << 5
+            elif typ == 6:      # GOT_LOAD_PAGEOFF12: ldr from the GOT -> add of the address
+                w = 0x91000000 | w & 0x3ff | (to & 0xfff) << 10
+            elif typ == 4:      # PAGEOFF12
+                shift = 0
+                if w & 0x3b000000 == 0x39000000:
+                    shift = w >> 30
+                    if w & 0x04800000 == 0x04800000:
+                        shift = 4
+                assert not (to & 0xfff) & ((1 << shift) - 1), 'misaligned access'
+                assert w >> 10 & 0xfff == 0
+                w |= (to & 0xfff) >> shift << 10
+            else:
+                raise SystemExit(f'relocation type {typ}')
+            struct.pack_into('<I', code, where, w)
+        K.b[K.off(base):K.off(base) + len(code)] = code
+
+    entry = next(at[sc - 1] + v - D.sect[sc - 1]['addr'] for n, t, sc, v in D.sym if n == '_cepheus_touch_init')
+    for pc in calls:
+        K.word(pc, NOP)
+    K.word(hook[0][0], 0x94000000 | (entry - hook[0][0]) >> 2 & 0x3ffffff)
+    open(out, 'wb').write(K.b)
+    print(f'code {lo:#x}..{ta:#x} of {hi:#x}, variables {dlo:#x}..{da:#x} of {dhi:#x} and {ilo:#x}..{ia:#x}, '
+          f'cepheus_touch_init {entry:#x} called from {hook[0][0]:#x}')
+
+
+main()
