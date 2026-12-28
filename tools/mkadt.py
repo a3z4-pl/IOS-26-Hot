@@ -27,17 +27,17 @@ HIGH_MEM_SIZE = 0xfcc00000
 # Must cover all physical RAM regions mapped as Write-Combine (0x9d000000 fbcon,
 # <4G USB bounce buffers, 0x1fd000000 /pram, 0x1fe000000 console mirror) while
 # keeping SM8150 MMIO (<0x80000000) outside is_dram_addr().
-DRAM_BASE, DRAM_SIZE = 0x80000000, 0x200000000
+DRAM_BASE, DRAM_SIZE = 0x80000000, 0x180000000
 QEMU_DRAM_BASE, QEMU_DRAM_SIZE = 0x40000000, 0x1c0000000
 # /arm-io children are relative to this; it must not be 0 (serial_init bails)
 SOC_BASE = 0x01000000
 
 GICD, GICD_SIZE = 0x17a00000, 0x10000
 GICR, GICR_SIZE = 0x17a60000, 0x100000
-# cont_splash_region on RMX1931 (Realme X2 Pro, Samsung SOFEF03F-M 1080x2400 cmd-mode panel)
-FB, FB_SIZE = 0x9d000000, 0x2400000
+# cont_splash_region on cepheus (Xiaomi Mi 9, Samsung 1080x2340 cmd-mode panel)
+FB, FB_SIZE = 0x9d000000, 0x1400000
 SWEET_ECID = 0x5357454554000001  # 'SWEET' + 1, synthetic
-FB_W, FB_H, FB_STRIDE = 1080, 2400, 1080 * 4
+FB_W, FB_H, FB_STRIDE = 1080, 2340, 1080 * 4
 # Internal UFS host (ufshc@1d84000 "ufs_mem"); QEMU virt has none
 UFS, UFS_SIZE = 0x01d84000, 0x3000
 TIMEBASE = 19200000

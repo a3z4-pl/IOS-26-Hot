@@ -13,3 +13,4 @@ void sde_probe(void);
 void sde_sample(const char *what, int n, unsigned ms);
 void sde_kick(void);
 void sde_autorefresh(int frames);
+uintptr_t sde_move_fb(uintptr_t to);

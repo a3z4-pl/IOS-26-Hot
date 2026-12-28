@@ -49,21 +49,10 @@
 static int ufs_ok;
 static volatile int in_exception;
 
-#define PSTORE_PMSG_BASE	0xb7fc0000UL	/* RMX1931 ramoops pmsg-ramoops-0 (2 MiB) */
-#define PSTORE_PMSG_CAP		(0x200000UL - 12UL)
-#define PSTORE_MAGIC		0x43474244U	/* PERSISTENT_RAM_SIG */
 
+/* cepheus: no known-free ramoops address yet, so nothing is written there. */
 static void pstore_save_log(void)
 {
-	volatile uint32_t *hdr = (volatile uint32_t *)PSTORE_PMSG_BASE;
-	volatile uint8_t *dst = (volatile uint8_t *)(PSTORE_PMSG_BASE + 12UL);
-	uint32_t n = log_len < PSTORE_PMSG_CAP ? log_len : PSTORE_PMSG_CAP;
-	for (uint32_t i = 0; i < n; i++)
-		dst[i] = (uint8_t)log_buf[i];
-	hdr[0] = PSTORE_MAGIC;
-	hdr[1] = n;
-	hdr[2] = n;
-	__asm__ volatile("dsb sy" ::: "memory");
 }
 
 /* Header line, then the text; zero-padded to whole blocks. */
@@ -224,7 +213,7 @@ static void log_gic(void)
 /* Plain RAM where XNU will live: is it there and writable with the MMU off? */
 static void log_ram(void)
 {
-	static const uint64_t probe[] = { 0x100000000ULL, 0x180000000ULL, 0x1fff00000ULL, 0x27ff00000ULL };
+	static const uint64_t probe[] = { 0x100000000ULL, 0x180000000ULL, 0x1fff00000ULL };
 	for (unsigned i = 0; i < sizeof(probe) / sizeof(probe[0]); i++) {
 		volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)probe[i];
 		uint64_t old = p[0];
@@ -334,7 +323,7 @@ static void readonly_viewer(int spmi_ok)
 			redraw = 0;
 			char hdr1[80], hdr2[80];
 			unsigned n1 = fmt_snprintf(hdr1, sizeof(hdr1),
-				"RMX1931 XNU SHIM PROBE (ZERO-WRITE)  p%u/%u  keys=%x",
+				"CEPHEUS XNU SHIM PROBE (ZERO-WRITE)  p%u/%u  keys=%x",
 				cur + 1, pages, keys);
 			unsigned n2 = fmt_snprintf(hdr2, sizeof(hdr2),
 				"Fastboot in %us | VOL+/VOL-: page | PWR: exit now", rem);
@@ -359,7 +348,7 @@ static void save_before_jump(void)
 
 void shim_main(uintptr_t dtb)
 {
-	log_printf("RMX1931 SHIM probe v1 t=%lu\n", ticks_now());
+	log_printf("CEPHEUS SHIM probe v1 t=%lu\n", ticks_now());
 	log_cpu(dtb);
 	int spmi_ok = !spmi_init();
 	if (spmi_ok) {
@@ -425,6 +414,10 @@ void shim_main(uintptr_t dtb)
 	sde_sample("before", 4, 20);
 	uintptr_t fb = sde.pipe ? rd32(sde.pipe + 0x14) : FB_SPLASH_BASE;
 	uint32_t stride = sde.pipe ? (rd32(sde.pipe + 0x24) & 0xffff) : (FB_W * 4);
+	/* The 0151 kernel's early console is fixed at FB_XNU_BASE. */
+	uintptr_t moved = sde_move_fb(FB_XNU_BASE);
+	if (moved)
+		fb = moved;
 	int con_ok = !con_init(fb, stride);
 	if (!con_ok) {
 		fb = FB_SPLASH_BASE;
@@ -433,7 +426,7 @@ void shim_main(uintptr_t dtb)
 	}
 	if (con_ok) {
 		con_clear(0xff102438);
-		con_str("RMX1931", "shim probe v1");
+		con_str("CEPHEUS", "shim probe v1");
 	}
 	sde_autorefresh(1);
 	if (!sde.tear_en)

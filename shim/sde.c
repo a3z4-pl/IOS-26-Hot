@@ -136,3 +136,41 @@ void sde_autorefresh(int frames)
 	wr32(sde.intf + INTF_TEAR_AUTOREFRESH, frames ? (1u << 31) | (uint32_t)frames : 0);
 	log_printf("sde: autorefresh -> %x\n", rd32(sde.intf + INTF_TEAR_AUTOREFRESH));
 }
+
+/*
+ * cepheus: ABL scans out 0x9c000000, the stock 0151 kernel draws its early
+ * console at a fixed 0x9d000000. Both are inside cont_splash_region, so move
+ * every active pipe there (keeping split-pipe offsets) before autorefresh.
+ * Returns the new base, or 0 when the layout is not the expected one.
+ */
+uintptr_t sde_move_fb(uintptr_t to)
+{
+	static const uint8_t flush_bit[8] = { 0, 1, 2, 18, 11, 12, 24, 25 };
+	uint32_t lo = 0xffffffff, flush = 0;
+
+	for (int i = 0; i < 8; i++) {
+		uintptr_t b = i < 4 ? SSPP_VIG(i) : SSPP_DMA(i - 4);
+		if (!rd32(b + SSPP_SRC_SIZE))
+			continue;
+		uint32_t a = rd32(b + SSPP_SRC0_ADDR);
+		if (a < 0x9c000000U || a >= 0x9e400000U) {
+			log_printf("sde: pipe %d addr %x outside splash, not moved\n", i, a);
+			return 0;
+		}
+		if (a < lo)
+			lo = a;
+	}
+	if (lo == 0xffffffff || !sde.ctl)
+		return 0;
+	for (int i = 0; i < 8; i++) {
+		uintptr_t b = i < 4 ? SSPP_VIG(i) : SSPP_DMA(i - 4);
+		if (!rd32(b + SSPP_SRC_SIZE))
+			continue;
+		wr32(b + SSPP_SRC0_ADDR, rd32(b + SSPP_SRC0_ADDR) - lo + (uint32_t)to);
+		flush |= 1U << flush_bit[i];
+	}
+	__asm__ volatile("dsb sy" ::: "memory");
+	wr32(sde.ctl + CTL_FLUSH, flush);
+	log_printf("sde: framebuffer %x -> %lx (flush %x)\n", lo, (uint64_t)to, flush);
+	return to;
+}
