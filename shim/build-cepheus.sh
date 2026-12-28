@@ -2,10 +2,10 @@
 # Build the Port (Xiaomi Mi 9 / cepheus) bare-metal shim and wrap it in an
 # Android boot image v1 (Image.gz-dtb + AVB v1.0 hash footer, 96 MiB boot partition).
 #
-#   shim/build-rmx1931.sh [PAYLOAD] [OUT]
+#   shim/build-cepheus.sh [PAYLOAD] [OUT]
 #
-# By default, builds with -DSHIM_READONLY when no PAYLOAD is given so zero UFS
-# writes occur (safe to boot on a phone with an existing Android custom ROM).
+# Always builds with -DSHIM_READONLY, payload or not, so the shim writes nothing to UFS
+# (the phone has an installed system). ALLOW_UFS_WRITE=1 turns that off.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
@@ -17,7 +17,7 @@ READELF="llvm-readelf"
 NM="llvm-nm"
 
 EXTRA_FLAGS="${SHIM_CFLAGS:-}"
-if [ -z "${1:-}" ] && [ -z "${ALLOW_UFS_WRITE:-}" ]; then
+if [ -z "${ALLOW_UFS_WRITE:-}" ]; then
 	EXTRA_FLAGS="$EXTRA_FLAGS -DSHIM_READONLY"
 fi
 
