@@ -191,4 +191,5 @@ def main():
           f'cepheus_touch_init {entry:#x} called from {hook[0][0]:#x}')
 
 
-main()
+if __name__ == '__main__':
+    main()

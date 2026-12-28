@@ -488,6 +488,9 @@ def main():
     ap.add_argument('--enable-adsp', action='store_true',
                     help='register org.iosonpixel.adspd LaunchDaemon (SM8150 LPASS ADSP + MAX98927 audio)')
     ap.add_argument('--wland-wrapper', help='optional wrapper path for org.iosonpixel.wland ProgramArguments[0]')
+    ap.add_argument('--fresh-root', action='store_true',
+                    help='the root image comes straight from tools/mkiosroot.sh: add the wland and dropbear jobs it lacks '
+                         '(dropbear is not started: no key is installed, and root has the default password)')
     ap.add_argument('--selftest-bin', help='optional compiled arm64 self-test Mach-O for guarded test boots')
     ap.add_argument('--selftest-script', help='optional bring-up self-test shell script for guarded test boots')
     ap.add_argument('--extra', action='append', default=[],
@@ -620,6 +623,18 @@ def main():
         bb_env = dict(jobs[bb_key].get('EnvironmentVariables') or {})
         bb_env['CA_DISABLE_FRAMEBUFFER_COMPRESSION'] = '1'
         jobs[bb_key]['EnvironmentVariables'] = bb_env
+
+    if args.fresh_root:
+        for name, start in (('wland', True), ('dropbear', False)):
+            jobs.setdefault(f'/System/Library/LaunchDaemons/org.iosonpixel.{name}.plist', {
+                'EnvironmentVariables': {'PATH': '/var/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'},
+                'KeepAlive': False,
+                'Label': f'org.iosonpixel.{name}',
+                'ProgramArguments': [f'/var/local/bin/{name}', 'auto'],
+                'RunAtLoad': start,
+                'StandardErrorPath': f'/var/local/{name}.log',
+                'UserName': 'root',
+            })
 
     # Dropbear v2024.86 is built without syslog (-E is invalid; stderr is default).
     db_key = '/System/Library/LaunchDaemons/org.iosonpixel.dropbear.plist'
