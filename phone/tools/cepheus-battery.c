@@ -1,6 +1,9 @@
 /*
  * Prawdziwy stan baterii Xiaomi Mi 9 z miernika PM8150B, na działającym iOS.
- * Tylko odczyty: polecenie EXT_READL w obszarze obserwatora SPMI (jak sweet_spmi.c).
+ * Stan i "r": tylko odczyty. "laduj": strażnik limitu poboru z kabla, zapisuje WYŁĄCZNIE
+ * rejestr 0x1370 (USBIN_CURRENT_LIMIT_CFG), wartości 500-1600 mA; prądu baterii, napięcia
+ * i zabezpieczeń nie rusza. Plik /private/var/local/bez-ladowania cofa do 500 mA i kończy strażnika.
+ * Odczyt: polecenie EXT_READL w obszarze obserwatora SPMI (jak sweet_spmi.c).
  * Sterownik przycisków w jądrze używa tego samego układu, więc odpowiedź liczy się
  * tylko wtedy, gdy przed i po odczycie danych w rejestrze stoi nadal nasze polecenie.
  */
@@ -48,7 +51,66 @@ static int pewny(int ap, u32 reg)
 	}
 	return -1;
 }
-int main(void)
+extern int close(int), dup2(int, int), fork(void), setsid(void), usleep(u32), access(const char *, int), flock(int, int), fflush(void *);
+extern long time(long *);
+#define STOP "/private/var/local/bez-ladowania"
+#define LOG  "/private/var/local/ladowanie.log"
+#define MIN_ICL 10	/* 500 mA, wartość z bootloadera */
+#define MAX_ICL 32	/* 1600 mA, DCP_CURRENT_UA Mi 9 w Androidzie */
+/* zapis limitu i sprawdzenie, że się przyjął; kanał zapisu jak w shim/spmi.c */
+static int limit(int usb, u32 v)
+{
+	u64 c = 0x0c600000 + 0x10000 * (u64)usb;
+	if (usb < 0 || v < MIN_ICL || v > MAX_ICL) return -1;
+	wr(c + 0x10, v);
+	wr(c, 0x70u << 4);			/* EXT_WRITEL, jeden bajt */
+	for (int k = 0; k < 1000; k++) {
+		u32 st = rd(c + 8);
+		if (!(st & 1)) continue;
+		if (st & 0xe) return -2;
+		int x = pewny(usb, 0x70);
+		return x >= 0 && (u32)(x & 255) == v ? 0 : -3;
+	}
+	return -4;
+}
+/* Ile wolno: ładowarka sieciowa 1600, port USB-C 3 A 1600, 1,5 A 1500, reszta 500 mA */
+static u32 ile(int usb, int typec, int chg, int *port, int *rp, int *temp)
+{
+	int pl = pewny(usb, 0x10), ap = pewny(usb, 7);
+	*rp = pewny(typec, 6); *temp = pewny(chg, 0x0d);
+	*port = ap < 0 ? -1 : ap >> 8;
+	if (pl < 0 || !(pl & 16) || ap < 0 || !(ap & 1) || *temp < 0 || (*temp & 0x3f)) return MIN_ICL;
+	if (*port == 0x08) return MAX_ICL;
+	if (*rp < 0) return MIN_ICL;
+	if ((*rp & 0x7f) == 0x02) return MAX_ICL;
+	if ((*rp & 0x7f) == 0x04) return 30;
+	return MIN_ICL;
+}
+static int straz(int usluga)	/* usluga: pod launchd, bez odłączania się w tło */
+{
+	int l = open(LOG, 0x20a, 0644);		/* O_RDWR | O_CREAT | O_APPEND */
+	if (l < 0 || flock(l, 6)) { printf("straznik juz dziala albo brak pliku logu\n"); return 1; }
+	int usb = kanal(0x213), typec = kanal(0x215), chg = kanal(0x210), port, rp, temp;
+	int id = pewny(usb, 4), p = limit(usb, MIN_ICL);
+	printf("kanaly %d %d %d, uklad %04x, zapis probny 500 mA: %d\n", usb, typec, chg, id, p);
+	if (p || usb < 0 || typec < 0 || chg < 0) return 1;
+	fflush(0);
+	if (!usluga) { if (fork()) return 0; setsid(); }
+	dup2(l, 1); dup2(l, 2); close(0);
+	for (u32 jest = 0;;) {
+		int stop = access(STOP, 0) == 0;
+		u32 v = stop ? MIN_ICL : ile(usb, typec, chg, &port, &rp, &temp);
+		if (v != jest) {
+			int e = limit(usb, v);
+			printf("%ld limit %d mA (port %02x, USB-C %02x, temperatura %02x): %d\n", time(0), (int)v * 50, port, rp & 0xff, temp & 0xff, e);
+			fflush(0);
+			jest = e ? 0 : v;
+		}
+		if (stop && !usluga) return 0;
+		usleep(500000);
+	}
+}
+int main(int argc, char **argv)
 {
 	static const char *faza[] = { "wstrzymane", "wstepna (trickle)", "wstepna",
 		"pelna moc", "koncowka", "zakonczone", "pauza", "wylaczone" };
@@ -57,6 +119,17 @@ int main(void)
 	int soc = kanal(0x240), info = kanal(0x241), chg = kanal(0x210), usb = kanal(0x213);
 	int id1 = pewny(soc, 4), id2 = pewny(info, 4);
 	if (id1 != 0x100d || id2 != 0x110d) { printf("to nie miernik: %x %x\n", id1, id2); return 1; }
+	if (argc > 1 && argv[1][0] == 'r') {	/* wszystkie ustawienia ładowania, tylko odczyt */
+		static const unsigned short rej[] = { 0x1006, 0x1007, 0x100d, 0x1042, 0x1050, 0x1051, 0x1061, 0x1070, 0x1090,
+			0x1094, 0x1096, 0x1098, 0x109a, 0x10a0, 0x10a2, 0x1107, 0x110a, 0x1206, 0x1210, 0x1306, 0x1308, 0x130b,
+			0x1310, 0x1340, 0x1342, 0x1360, 0x1362, 0x1365, 0x1366, 0x1370, 0x1380, 0x1504, 0x1506, 0x1606, 0x1651, 0x1653, 0x1670 };
+		for (unsigned k = 0; k < sizeof(rej) / 2; k++) {
+			int x = pewny(kanal(0x200 | rej[k] >> 8), rej[k] & 255);
+			printf("%04x: %02x %02x\n", rej[k], x < 0 ? 0xee : x & 255, x < 0 ? 0xee : x >> 8 & 255);
+		}
+		return 0;
+	}
+	if (argc > 1 && argv[1][0] == 'l') return straz(argc > 2);
 	int r = pewny(soc, 9), got = pewny(soc, 0x10), v = -1, i = 0, ok = 0;
 	for (int t = 0; t < 30 && !ok; t++) {
 		v = czytaj(info, 0xa0); i = czytaj(info, 0xa2);

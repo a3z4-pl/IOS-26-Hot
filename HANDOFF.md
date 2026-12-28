@@ -5,7 +5,7 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
-### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, WI-FI, NO MORE FREEZE (image `mios20`, kernel `0151` patched, 2026-12-28)
+### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, WI-FI, NO MORE FREEZE (image `mios21`, kernel `0151` patched, 2026-12-28)
 - **Kernel**: the ready-made `0151` with the Mi 9 parts patched into the binary (no Mac needed): `tools/inject-touch.py` (touch driver of
   patch `0152`, plus `tools/cepheus_pool.c`) and `tools/set-panel-height.py` (2340 lines). Not built from source yet.
 - **Start**: `fastboot boot` only; `boot` is not flashed. Root is the partition renamed `darwin`, the only one the kernel writes.
@@ -56,6 +56,21 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 - **Battery**: iOS shows a made-up 100% (`rmxbattery=0`). `phone/tools/cepheus-battery.c` reads the PM8150B gauge through `/dev/pmem` (reads only; the keys
   driver shares the SPMI observer, so an answer counts only if the command register still holds our command). First readings: 59%, and on a PC port
   (SDP, 500 mA limit) the battery still LOSES 0.3 to 1.3 A. A wall charger has not been tried under iOS.
+- **Smoothness (`mios21`, measured on the phone, home screen dragged without a pause)**: `phone/turnip-wrapper/` is installed as
+  `libvulkan_freedreno.dylib` in HotMetal2.bundle and loads the real Turnip as `libturnip.dylib`. It (1) skips buffer-to-image copies whose
+  source has not changed (rows are aligned to 16 bytes, Adreno wants 64, so the bridge copies every image before every use: about 80 copies per
+  frame; 94 to 99% are skipped) and (2) trims emulated rounding from the translated shaders (instructions -37%, but only about 4% of GPU time).
+  Same boot, fixes off / on, two short runs each: GPU 18.7 and 20.6 / 13.7 and 12.7 ms per frame; frame rate 42.6 and 46.4 / 45.4 and 49.6,
+  a difference no larger than the spread between runs. Large images are checked a quarter at a time, so a small change can show up to 3 uses late.
+  Off switches: `/private/var/local/bez-pomijania-kopii`, `/private/var/local/bez-szybkich-shaderow`, then restart backboardd.
+  What limits the frame rate now is not settled: in `mios20` backboardd used about 24 ms of CPU per frame.
+- **Per-tile GPU tracing distorts**: it adds about 1.4 ms to every full-screen pass. Use
+  `TU_GPU_TRACEPOINT=-draw_ib_gmem,-gmem_load,-gmem_store,-gmem_clear,-sysmem_clear`.
+- **Port 2223 (`mios21`)**: the file and command server has no password and listened on every interface, so with Wi-Fi up the whole network had root
+  file access. `tools/set-files-local.py` binds it to 127.0.0.1 (from the PC: connection refused); use SSH `-L 2223:127.0.0.1:2223`. Not specific to the Mi 9.
+- **Charging**: `cepheus-battery laduj` keeps the input limit (only register 0x1370) at 1600, 1500 or 500 mA depending on the port. Wall charger: about
+  +0.9 A into the battery. PC USB-C port that advertises 3 A: +0.2 A with the screen on. As a launchd job (`laduj usluga`): built, not yet started on the phone.
+- **Phone dropped to fastboot by itself once (`mios20`)**: during repeated `pstack` on backboardd. The kernel log ends without a panic; cause not known.
 - **Weather app**: no data. Its token request needs a FairPlay/Mescal signature (`AMSFairPlayGetHardwareInfo -42184`), which only Apple hardware has; left alone.
 - **Touch**: after Android or TWRP the chip reports ghost fingers and then goes silent. Working order: power the phone fully off, then enter
   fastboot with the keys. `touch_off_ms=2000` was in the same boots, so whether the power-off alone is enough is unknown.
