@@ -478,6 +478,7 @@ adsp_acquire_proxy_votes(void)
 	(void)adsp_vote_top("lcx.lvl", &has_lcx_res);
 	(void)adsp_vote_top("lmx.lvl", &has_lmx_res);
 
+#ifndef SLPI	/* the sensor hub hangs on lcx and lmx only */
 	if (cmddb_aux("cx.lvl", &aux, &len) == 0 && len >= 2) {
 		uint32_t n = len / 2;
 		uint32_t proxy_idx = n - 1;
@@ -497,6 +498,11 @@ adsp_acquire_proxy_votes(void)
 		(void)pm_rpmh("cx.lvl", proxy_idx);
 		adsp_log("rpmh: cx.lvl -> proxy idx %u (svs idx %u)", proxy_idx, cx_svs_idx);
 	}
+#else
+	(void)aux;
+	(void)len;
+#endif
+
 	adsp_proxy_votes_held = true;
 	g_status.proxy_votes_released = false;
 }
@@ -504,6 +510,9 @@ adsp_acquire_proxy_votes(void)
 static void
 adsp_release_proxy_votes(void)
 {
+#ifdef SLPI	/* kept: nothing else holds lcx and lmx up for the sensor hub */
+	return;
+#endif
 	if (!adsp_proxy_votes_held) {
 		return;
 	}
@@ -514,7 +523,9 @@ adsp_release_proxy_votes(void)
 	if (has_lmx_res) {
 		(void)pm_rpmh("lmx.lvl", 0);
 	}
+#ifndef SLPI
 	(void)pm_rpmh("cx.lvl", cx_svs_idx);
+#endif
 	g_status.proxy_votes_released = true;
 	adsp_log("rpmh: released LPASS proxy votes (cx.lvl -> svs[%u])", cx_svs_idx);
 }
@@ -623,6 +634,11 @@ smp2p_adsp_create(void)
 		wr32(pa + 16, 0u);
 		smp2p_wr_name(pa + 20, "master-kernel");
 		wr32(pa + 36, 0u);
+#ifdef SLPI	/* the hub looks for a second entry */
+		smp2p_wr_name(pa + 40, "sleepstate");
+		wr32(pa + 56, 0u);
+		wr32(pa + 12, 16u | (2u << 16));
+#endif
 		wr32(pa + 0, 0x504d5324u);
 		__asm__ volatile("dsb sy" ::: "memory");
 		wr32(pa + 4, 1u | (1u << 8));              /* v1 + SSR_ACK */
@@ -801,7 +817,7 @@ adsp_pas_shutdown(void)
 		return -1;
 	}
 	rc = pas_scm(6, 1, PAS_ADSP, 0, 0, &r1); /* PAS_SHUTDOWN */
-	(void)qmp_send_msg("{class: image, res: load_state, name: adsp, val: off}");
+	(void)qmp_send_msg("{class: image, res: load_state, name: " DSP_NAME ", val: off}");
 	adsp_release_proxy_votes();
 	adsp_log("pas: shutdown(PAS_ADSP=1) -> rc=%lld r1=0x%llx",
 	    (long long)rc, (unsigned long long)r1);
@@ -821,6 +837,7 @@ adsp_pas_boot(void)
 	bool relocatable = false;
 	uint64_t min_addr = UINT64_MAX, max_addr = 0;
 	uint64_t meta_pa = 0, r1 = 0, total_loaded = 0, ve = 0;
+	char stamp[32];
 	int64_t rc;
 
 	if (smem_init_adsp() != 0) {
@@ -842,13 +859,19 @@ adsp_pas_boot(void)
 
 		(void)sysctlbyname("kern.boottime", &bt, &btsz, NULL, 0);
 		snprintf(cur_stamp, sizeof(cur_stamp), "%ld\n", (long)bt.tv_sec);
-		sf = fopen("/var/local/adspd.boot", "r");
+		sf = fopen(DSP_BOOT_STAMP, "r");
 		if (sf != NULL) {
 			if (fgets(prev_stamp, sizeof(prev_stamp), sf) == NULL) {
 				prev_stamp[0] = '\0';
 			}
 			fclose(sf);
 		}
+#ifdef SLPI	/* one try per boot; the mark is set right before the firmware is handed to TrustZone */
+		if (bt.tv_sec == 0 || strcmp(cur_stamp, prev_stamp) == 0) {
+			adsp_log("pas: sensor hub was started in this session already: needs a reboot");
+			return -1;
+		}
+#endif
 		if (bt.tv_sec != 0 && strcmp(cur_stamp, prev_stamp) == 0 &&
 		    smp2p_find_in_entry("slave-kernel", &ve) == 0) {
 			uint32_t prev = rd32(ve);
@@ -863,19 +886,23 @@ adsp_pas_boot(void)
 				delay_ms(200);
 			}
 		}
-		sf = fopen("/var/local/adspd.boot", "w");
+		memcpy(stamp, cur_stamp, sizeof(stamp));
+#ifndef SLPI
+		sf = fopen(DSP_BOOT_STAMP, "w");
 		if (sf != NULL) {
 			fputs(cur_stamp, sf);
 			fclose(sf);
 		}
+#endif
 	}
+	(void)stamp;
 
 	if (smp2p_adsp_create() != 0 || adsp_glink_prepare() != 0) {
 		return -1;
 	}
 	adsp_acquire_proxy_votes();
 
-	snprintf(mdt_path, sizeof(mdt_path), "%s/adsp.mdt", ADSP_FW_DIR);
+	snprintf(mdt_path, sizeof(mdt_path), "%s/" DSP_FW ".mdt", ADSP_FW_DIR);
 	mdt = slurp_file(mdt_path, &mlen);
 	if (mdt == NULL || mlen < 0x34 || memcmp(mdt, "\x7f" "ELF", 4) != 0) {
 		adsp_log("pas: missing or invalid %s", mdt_path);
@@ -993,7 +1020,7 @@ adsp_pas_boot(void)
 		size_t blen = 0;
 		uint8_t *hseg;
 
-		snprintf(bpath, sizeof(bpath), "%s/adsp.b%02d", ADSP_FW_DIR, hash_idx);
+		snprintf(bpath, sizeof(bpath), "%s/" DSP_FW ".b%02d", ADSP_FW_DIR, hash_idx);
 		hseg = slurp_file(bpath, &blen);
 		if (hseg == NULL || blen < segs[hash_idx].filesz) {
 			adsp_log("pas: missing hash segment %s", bpath);
@@ -1018,6 +1045,15 @@ adsp_pas_boot(void)
 	(void)pm_wr(meta_pa, meta, meta_len);
 	free(meta);
 
+#ifdef SLPI
+	{
+		FILE *sf = fopen(DSP_BOOT_STAMP, "w");
+		if (sf == NULL || fputs(stamp, sf) < 0 || fclose(sf) != 0) {
+			adsp_log("pas: cannot mark this start");
+			return -1;
+		}
+	}
+#endif
 	rc = pas_scm(1, 2ULL | (2ULL << 6), PAS_ADSP, meta_pa, 0, &r1); /* PAS_INIT_IMAGE */
 	(void)pm_free(meta_pa);
 	adsp_log("pas: init_image (%zu B) -> rc=%lld r1=0x%llx",
@@ -1065,7 +1101,7 @@ adsp_pas_boot(void)
 			size_t slen = 0;
 			uint8_t *sbuf;
 
-			snprintf(bpath, sizeof(bpath), "%s/adsp.b%02u", ADSP_FW_DIR, i);
+			snprintf(bpath, sizeof(bpath), "%s/" DSP_FW ".b%02u", ADSP_FW_DIR, i);
 			sbuf = slurp_file(bpath, &slen);
 			if (sbuf != NULL && slen >= segs[i].filesz) {
 				(void)pm_wr(pa, sbuf, (size_t)fsz_aligned);
@@ -1092,7 +1128,7 @@ adsp_pas_boot(void)
 	adsp_log("pas: loaded %llu bytes into carveout 0x%llx",
 	    (unsigned long long)total_loaded, (unsigned long long)ADSP_CARVEOUT_PA);
 
-	(void)qmp_send_msg("{class: image, res: load_state, name: adsp, val: on}");
+	(void)qmp_send_msg("{class: image, res: load_state, name: " DSP_NAME ", val: on}");
 	if (smp2p_find_in_entry("slave-kernel", &ve) == 0) {
 		wr32(ve, 0);
 	}
@@ -1433,6 +1469,28 @@ adsp_hyp_assign_fastrpc_heap(void)
 	}
 	return -1;
 }
+
+#ifdef SLPI
+/* MP_ASSIGN: memory of ours that the sensor hub may read and write as well (VMIDs 3 = us, 5 = SSC_Q6) */
+int
+slpi_share(uint64_t pa, uint64_t size)
+{
+	const uint32_t from[1] = { 3u };
+	const struct { uint32_t vm, perm; uint64_t ctx; uint32_t ctx_size, pad; } to[2] = { { .vm = 3u, .perm = 7u }, { .vm = 5u, .perm = 7u } };
+	const uint64_t mem[2] = { pa, size };
+	uint64_t t = pm_alloc(4096, 4096), ext[4] = { sizeof(from), t + 128, sizeof(to), 0 };
+	uint64_t x[8] = { 0x42000000ULL | (0x0cULL << 8) | 0x16ULL, 7ULL | (1ULL << 4) | (1ULL << 8) | (1ULL << 12), t, sizeof(mem), t + 64, t + 512 };
+
+	if (t == 0 || pm_wr(t, mem, sizeof(mem)) || pm_wr(t + 64, from, sizeof(from)) || pm_wr(t + 128, to, sizeof(to)) ||
+	    pm_wr(t + 512, ext, sizeof(ext))) {
+		return -1;
+	}
+	pm_smc(x);
+	(void)pm_free(t);
+	adsp_log("share 0x%llx+0x%llx with the sensor hub: %lld, %llu", (unsigned long long)pa, (unsigned long long)size, (long long)x[0], (unsigned long long)x[1]);
+	return x[0] == 0 && x[1] == 0 ? 0 : -1;
+}
+#endif
 
 /* ---- SM8150 TLMM GPIO & Open-Drain Bit-Banged I2C (GPIO51 SDA / GPIO52 SCL) ---- */
 

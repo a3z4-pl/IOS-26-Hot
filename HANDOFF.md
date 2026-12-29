@@ -5,6 +5,22 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+### XIAOMI MI 9 (`cepheus`): SENSOR HUB RUNS, LIGHT SENSOR DRIVES THE BRIGHTNESS (live on `mios37`, 2026-12-29)
+- **`phone/slpi/slpid.c`** boots the SLPI (PAS 12, carve-out `0x97b00000`+`0x1400000`, votes on lcx/lmx kept) with adspd's loader built `-DSLPI`,
+  then speaks GLINK, QRTR and FastRPC (sensor process, PD 2), serves the hub's files and asks QMI service 400 for sensors. The order of steps and the
+  formats follow hxfuxyy/iPadOS-nabu; the code is our own. The pins are never touched from the CPU.
+- **Observed**: ready 100 ms after reset, service 400 up 0.4 s later, light sensor listed after 6.7 s, first value 47 lx. In the user's test the
+  values moved between 16 and 58 lx and the screen dimmed. Accelerometer, gyroscope and magnetometer are listed too; proximity and pressure were not.
+  Wi-Fi and sound kept working. Load of `slpid` about 1.4 % of a core.
+- **Files on the phone, never in git**: `/private/var/local/czujniki/{fw,vendor/etc/sensors,mnt/vendor/persist/sensors}` (firmware `slpi_cp.*`, config
+  and registry from the phone's own backup). Calibration files were byte-identical after the hub had rewritten its registry.
+- **Once per boot**: `slpid.boot` stops a second start; a restart of the ADSP took the modem down, the SLPI was not tried.
+- **Brightness**: `phone/turnip-wrapper/jasnosc.h`, a thread in SpringBoard (it has `com.apple.backboard.displaybrightness`; an unentitled program's
+  `BKSDisplayBrightnessSet` is ignored). It reads `slpid.txt`, moves iOS's slider along a curve, and keeps a manual change as an offset
+  (`jasnosc.txt`). Off: `/private/var/local/bez-autojasnosci`. The curve is a guess, not measured.
+- **Not tested yet**: the service start (`pl.mi9.czujniki`, waits for the audio DSP) in `mios38`; power drawn with the screen off; the hub asks for the
+  panel's brightness (`/sys/class/backlight/...`) and gets ENOENT.
+
 ### XIAOMI MI 9 (`cepheus`): LIGHT SENSOR PINS HANG THE PHONE, QUIETER `adspd` (image `mios37`, 2026-12-29)
 - **Sensor**: ams TCS3701, I2C 0x39, SSC bus instance 3 (persist registry), behind the SLPI, which iOS does not start. Guess: pins SLPI TLMM 6/7.
 - **`phone/tools/cepheus-swiatlo.c`**: votes `lmx.lvl` and `lcx.lvl`, asks TrustZone for one pin register first, then reads the pins directly and

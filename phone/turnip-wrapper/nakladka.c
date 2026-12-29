@@ -160,6 +160,7 @@ static void VKAPI_CALL m_cib2(VkCommandBuffer c, const VkCopyImageToBufferInfo2 
 #include "warstwa.h"
 #include "centrum.h"
 #include "oddawanie.h"
+#include "jasnosc.h"
 /*
  * Wątek rysujący backboardd na najszybszy rdzeń (7: 2841 MHz, pozostałe szybkie 2419). Wymaga startu z enable_skstb i jądra, które
  * wpuszcza do kern.sched_thread_bind_cpu zwykłych użytkowników; bez tego nic nie zmienia. Włącznik (domyślnie nie): /private/var/local/rdzen

@@ -90,6 +90,35 @@
 #define SMP2P_ADSP_OUT_ITEM         429u /* master-kernel */
 #define SMP2P_ADSP_IN_ITEM          443u /* slave-kernel */
 
+#ifdef SLPI	/* the same loader for the sensor hub (phone/slpi/slpid.c): qcom,ssc@5c00000, pil_slpi_region, SMEM host 3 */
+#undef PAS_ADSP
+#undef ADSP_CARVEOUT_PA
+#undef ADSP_CARVEOUT_SIZE
+#undef SMEM_HOST_ADSP
+#undef IPC_BIT_ADSP_GLINK
+#undef IPC_BIT_ADSP_SMP2P
+#undef SMP2P_ADSP_OUT_ITEM
+#undef SMP2P_ADSP_IN_ITEM
+#undef ADSP_FW_DIR
+#define PAS_ADSP                    12u
+#define ADSP_CARVEOUT_PA            0x97b00000ULL
+#define ADSP_CARVEOUT_SIZE          0x01400000ULL
+#define SMEM_HOST_ADSP              3u
+#define IPC_BIT_ADSP_GLINK          24u
+#define IPC_BIT_ADSP_SMP2P          26u
+#define SMP2P_ADSP_OUT_ITEM         430u
+#define SMP2P_ADSP_IN_ITEM          481u
+#define ADSP_FW_DIR                 "/private/var/local/czujniki/fw"
+#define DSP_FW                      "slpi_cp"
+#define DSP_NAME                    "slpi"
+#define DSP_BOOT_STAMP              "/var/local/slpid.boot"
+int      slpi_share(uint64_t pa, uint64_t size);
+#else
+#define DSP_FW                      "adsp"
+#define DSP_NAME                    "adsp"
+#define DSP_BOOT_STAMP              "/var/local/adspd.boot"
+#endif
+
 /* apps_smmu@15000000 stream ID for msm_audio_ion (live.dtb: iommus = <0x26 0x1b21 0x00>) */
 #define APPS_SMMU_PA                0x15000000ULL
 #define ADSP_AUDIO_SMMU_SID         0x1b21u
