@@ -1,17 +1,21 @@
 diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs b/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs
---- a/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs	2026-12-29 18:53:04.205031134 +0100
-+++ b/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs	2026-12-29 18:53:04.210641426 +0100
-@@ -18,7 +18,8 @@
+--- a/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs	2026-12-29 19:45:40.079486557 +0100
++++ b/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs	2026-12-29 19:45:40.080332095 +0100
+@@ -18,7 +18,12 @@
              YCbCrOutput::Codes,
              YCbCrOutput::Srgb,
          ] {
 -            assert_valid(typed_module(output).expect("module"), &p);
-+            assert_valid(typed_module(output, false).expect("module"), &p);
-+            assert_valid(typed_module(output, true).expect("module"), &p);
++            for (narrow, small) in [(false, false), (true, false), (false, true), (true, true)] {
++                if small && output == YCbCrOutput::Codes {
++                    continue;
++                }
++                assert_valid(typed_module(output, narrow, small).expect("module"), &p);
++            }
          }
      }
  }
-@@ -288,8 +289,16 @@
+@@ -288,8 +293,56 @@
      /// The kernel's texels: each channel's `v` of `v / 2048` or of `v / 8192` (checked to be
      /// one), or its code, both invocation orders alike; alpha checked to be 1.
      fn converted(&self) -> Vec<[u16; 3]> {
@@ -19,20 +23,78 @@ diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert/tests.rs b/crates/metal2vu
 +        if self.planes.narrow() {
 +            assert_eq!(self.converted_by(true), general, "the narrow module");
 +        }
++        if self.planes.codes.small() {
++            self.small_near(&general);
++        }
 +        general
++    }
++
++    /// The packed 8-bit texels: each channel within half a step of the general module's color
++    /// (through the sRGB curve, whose dark end has steps of 0.4 on the general grid, within one).
++    fn small_near(&self, general: &[[u16; 3]]) {
++        let output = self.planes.codes.output;
++        for narrow in [false, self.planes.narrow()] {
++            let m = typed_module(output, narrow, true).expect("module");
++            let [w, h] = self.planes.size;
++            let groups = [w, h].map(|n| n.div_ceil(YCbCrConvertModule::LOCAL_SIZE));
++            let part = |slot, bytes: Vec<u8>| Buffer { slot: Some(slot), address: None, bytes };
++            let shape = YCbCrConvertModule::shape(&self.planes);
++            let res = Resources {
++                buffers: vec![part(SHAPE, shape.to_vec()), part(BYTES, self.bytes.clone())],
++                push: Vec::new(),
++                spec: Default::default(),
++            };
++            let cfg = Config { workgroups: [groups[0], groups[1], 1], ..Config::default() };
++            let image = Image::new(IMAGE, [w, h, 1], 1, 1, 1);
++            let (_, images) = run_with_images(&m, &cfg, res, vec![image]).expect("run");
++            assert_eq!(images[0].texels.len(), general.len());
++            for (t, g) in images[0].texels.iter().zip(general) {
++                assert_eq!(t[0] >> 24, 255, "alpha 1");
++                for c in 0..3 {
++                    let code = f64::from((t[0] >> (8 * c)) & 255);
++                    let (want, slack) = match output {
++                        YCbCrOutput::Srgb => {
++                            let v = f64::from(g[c]) / 8192.0;
++                            let e = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
++                            (255.0 * e, 1.0)
++                        }
++                        _ => (255.0 * f64::from(g[c]) / 2048.0, 0.5001),
++                    };
++                    assert!((code - want).abs() <= slack, "{code} for {want}");
++                }
++            }
++        }
 +    }
 +
 +    fn converted_by(&self, narrow: bool) -> Vec<[u16; 3]> {
          let output = self.planes.codes.output;
 -        let m = typed_module(output).expect("module");
-+        let m = typed_module(output, narrow).expect("module");
++        let m = typed_module(output, narrow, false).expect("module");
          let [w, h] = self.planes.size;
          let groups = [w, h].map(|n| n.div_ceil(YCbCrConvertModule::LOCAL_SIZE));
          let mut runs = Vec::new();
 diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/src/bind/ycbcr_convert.rs
---- a/crates/metal2vulkan/src/bind/ycbcr_convert.rs	2026-12-29 18:53:04.203419702 +0100
-+++ b/crates/metal2vulkan/src/bind/ycbcr_convert.rs	2026-12-29 18:53:04.209652550 +0100
-@@ -260,6 +260,16 @@
+--- a/crates/metal2vulkan/src/bind/ycbcr_convert.rs	2026-12-29 19:45:40.069510487 +0100
++++ b/crates/metal2vulkan/src/bind/ycbcr_convert.rs	2026-12-29 19:45:40.071851443 +0100
+@@ -186,6 +186,17 @@
+         })
+     }
+ 
++    /// Whether the converted texels are held as 8-bit ones: this port's images of 8-bit 4:2:0
++    /// codes read as a color, `R8G8B8A8_UNORM` (`R8G8B8A8_SRGB` for the `_sRGB` twins, whose
++    /// curve the sampler decodes). Metal's grid is finer; its sources are app snapshots and
++    /// video, and an Adreno 640 samples a quarter of the bytes.
++    pub fn small(&self) -> bool {
++        self.bits == 8
++            && !self.packed
++            && self.subsampling == ChromaSubsampling::Chroma420
++            && self.output != YCbCrOutput::Codes
++    }
++
+     /// The largest code, `2^bits - 1`.
+     fn max(&self) -> u32 {
+         (1 << self.bits) - 1
+@@ -260,6 +271,16 @@
          }
      }
  
@@ -49,7 +111,7 @@ diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/s
      /// The chroma plane's texels across and down: `⌈w / 2⌉ x ⌈h / 2⌉` for 4:2:0 codes,
      /// `⌈w / 2⌉ x h` for 4:2:2 ones and `w x h` for 4:4:4 ones.
      pub fn chroma_size(&self) -> [u32; 2] {
-@@ -547,6 +557,8 @@
+@@ -547,6 +568,8 @@
      zero: Value,
      one: Value,
      bytes: Value,
@@ -58,7 +120,7 @@ diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/s
  }
  
  /// How the planes hold their codes, as the shape's words state (`word::CODE_BYTES` on), each a
-@@ -578,6 +590,22 @@
+@@ -578,6 +601,22 @@
          f.load(p, MemAccess::default())
      }
  
@@ -81,7 +143,7 @@ diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/s
      /// Code `index` of the row whose first byte is at `row`: in unit `⌊index / per⌋`, its
      /// `index mod per`-th code, `bits` bits from `shift + step · (index mod per)` of the unit's
      /// little-endian bytes (a byte, a 16-bit word's high bits, or a packed word's codes at bits
-@@ -590,6 +618,10 @@
+@@ -590,6 +629,10 @@
          row: Value,
          index: Value,
      ) -> BResult<Value> {
@@ -92,16 +154,35 @@ diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/s
          let unit_index = f.binary(BinOp::UDiv, index, held.per)?;
          let first = f.binary(BinOp::IMul, unit_index, held.per)?;
          let k = f.binary(BinOp::ISub, index, first)?;
-@@ -683,7 +715,7 @@
+@@ -683,7 +726,7 @@
  /// The module of `output` as a typed module, before serialization: the module
  /// [`ycbcr_convert_module`] serializes, which the CPU interpreter runs. Its bindings are the
  /// symbols `IMAGE`, `SHAPE` and `BYTES` (the module docs).
 -fn typed_module(output: YCbCrOutput) -> BResult<TypedModule> {
-+fn typed_module(output: YCbCrOutput, narrow: bool) -> BResult<TypedModule> {
++fn typed_module(output: YCbCrOutput, narrow: bool, small: bool) -> BResult<TypedModule> {
      let mut b = ModuleBuilder::new();
      let u32_ = b.ty(Type::Int {
          width: 32,
-@@ -728,6 +760,7 @@
+@@ -693,6 +736,7 @@
+     let uvec2 = b.ty(Type::Vector { elem: u32_, len: 2 })?;
+     let uvec3 = b.ty(Type::Vector { elem: u32_, len: 3 })?;
+     let (sampled_type, format) = match output {
++        _ if small => (u32_, crate::spv::ImageFormat::R32ui),
+         YCbCrOutput::Converted => (f32_, crate::spv::ImageFormat::Rgba16f),
+         YCbCrOutput::Srgb => (f32_, crate::spv::ImageFormat::Rgba32f),
+         YCbCrOutput::Codes => (u32_, crate::spv::ImageFormat::R32ui),
+@@ -712,8 +756,8 @@
+     }))?;
+     let image = b.resource(IMAGE, StorageClass::UniformConstant, image_ty)?;
+     let knots = match output {
+-        YCbCrOutput::Srgb => Some(knots_table(&mut b, u32_)?),
+-        YCbCrOutput::Converted | YCbCrOutput::Codes => None,
++        YCbCrOutput::Srgb if !small => Some(knots_table(&mut b, u32_)?),
++        _ => None,
+     };
+     let shape = words_buffer(&mut b, SHAPE, u32_)?;
+     let bytes = words_buffer(&mut b, BYTES, u32_)?;
+@@ -728,6 +772,7 @@
          zero,
          one,
          bytes,
@@ -109,7 +190,7 @@ diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/s
      };
      let invocation = f.module().global_value(invocation)?;
      let invocation = f.load(invocation, MemAccess::default())?;
-@@ -739,6 +772,14 @@
+@@ -739,6 +784,14 @@
          let p = f.access_chain(shape, &[zero, index])?;
          f.load(p, MemAccess::default())
      };
@@ -124,7 +205,7 @@ diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/s
      let width = field(&mut f, word::WIDTH)?;
      let height = field(&mut f, word::HEIGHT)?;
      let in_x = f.binary(BinOp::ULessThan, x, width)?;
-@@ -753,15 +794,15 @@
+@@ -753,15 +806,15 @@
      for index in word::COEFFICIENTS..word::COEFFICIENTS + 6 {
          k.push(field(&mut f, index)?);
      }
@@ -149,7 +230,7 @@ diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/s
      let held = Held {
          unit,
          per,
-@@ -794,12 +835,23 @@
+@@ -794,12 +847,23 @@
                  let weight = f.binary(BinOp::IMul, wx, wy)?;
                  // The pair's Cb, code `2 x` of the row, and its Cr after it.
                  let cb = f.binary(BinOp::ShiftLeftLogical, cx_, one)?;
@@ -177,28 +258,149 @@ diff -ru a/crates/metal2vulkan/src/bind/ycbcr_convert.rs b/crates/metal2vulkan/s
                      let term = f.binary(BinOp::IMul, weight, code)?;
                      *sum = f.binary(BinOp::IAdd, *sum, term)?;
                  }
-@@ -923,14 +975,16 @@
+@@ -854,9 +918,9 @@
+                 // Each channel's sum `T = L + kb Cb' + kr Cr'` onto its grid `D`:
+                 // `clamp((T + D') >> s, 0, D)` with `(D', s, D)` `(2048, 12, 2048)` converted and
+                 // `(512, 10, 8192)` through the sRGB curve, whose knots then decode the step.
+-                let (bias, dropped, grid) = match knots {
+-                    Some(_) => (512, 10, 8192),
+-                    None => (2048, 12, 2048),
++                let (bias, dropped, grid) = match output {
++                    YCbCrOutput::Srgb => (512, 10, 8192u32),
++                    _ => (2048, 12, 2048),
+                 };
+                 let round = cx.uint(f, bias)?;
+                 let shift = cx.uint(f, dropped)?;
+@@ -864,6 +928,7 @@
+                 let step = 1.0f32 / grid as f32;
+                 let step = scalar(f, f32_, u64::from(step.to_bits()))?;
+                 let mut channels = Vec::with_capacity(4);
++                let mut word = cx.uint(f, 0xff00_0000)?;
+                 for c in 0..3 {
+                     let b_term = f.binary(BinOp::IMul, k[2 * c], chroma[0])?;
+                     let r_term = f.binary(BinOp::IMul, k[2 * c + 1], chroma[1])?;
+@@ -875,6 +940,19 @@
+                     let v = f.select(below, zero, v)?;
+                     let above = f.binary(BinOp::SGreaterThan, v, top)?;
+                     let v = f.select(above, top, v)?;
++                    if small {
++                        // The nearest 8-bit step, before the curve, at its byte of the word.
++                        let by = cx.uint(f, 255)?;
++                        let v = f.binary(BinOp::IMul, v, by)?;
++                        let by = cx.uint(f, grid / 2)?;
++                        let v = f.binary(BinOp::IAdd, v, by)?;
++                        let by = cx.uint(f, grid.ilog2())?;
++                        let v = f.binary(BinOp::ShiftRightLogical, v, by)?;
++                        let by = cx.uint(f, 8 * c as u32)?;
++                        let v = f.binary(BinOp::ShiftLeftLogical, v, by)?;
++                        word = f.binary(BinOp::BitwiseOr, word, v)?;
++                        continue;
++                    }
+                     let v = match knots {
+                         Some(table) => cx.srgb_step(f, table, v)?,
+                         None => v,
+@@ -882,8 +960,12 @@
+                     let v = f.convert(ConvOp::ConvertUToF, v, f32_)?;
+                     channels.push(f.binary(BinOp::FMul, v, step)?);
+                 }
+-                channels.push(scalar(f, f32_, u64::from(1.0f32.to_bits()))?);
+-                f.composite_construct(texel_ty, &channels)?
++                if small {
++                    f.composite_construct(texel_ty, &[word, zero, zero, zero])?
++                } else {
++                    channels.push(scalar(f, f32_, u64::from(1.0f32.to_bits()))?);
++                    f.composite_construct(texel_ty, &channels)?
++                }
+             }
+         };
+         let image = f.load(image, MemAccess::default())?;
+@@ -923,14 +1005,18 @@
  }
  
  /// The YCbCr conversion module of `device` writing texels of `output`: built with the typed
 -/// builder, checked by the owned verifier against the device's profile (requirements included),
-+/// builder (of `narrow` planes, [`YCbCrPlanes::narrow`], a shorter one that reads the same),
++/// builder (of `narrow` planes, [`YCbCrPlanes::narrow`], a shorter one that reads the same; of
++/// `small` texels, [`YCbCrCodes::small`], one that writes packed 8-bit ones),
 +/// checked by the owned verifier against the device's profile (requirements included),
  /// serialized, and numbered with the fixed bindings of [`YCbCrConvertModule`].
  pub fn ycbcr_convert_module(
      device: &Device,
      output: YCbCrOutput,
 +    narrow: bool,
++    small: bool,
  ) -> Result<YCbCrConvertModule, Error> {
      let profile = device.profile();
 -    let m = typed_module(output)?;
-+    let m = typed_module(output, narrow)?;
++    let m = typed_module(output, narrow, small)?;
      let mut meter = Meter::new(&Budget::default());
      crate::spirv::verify::verify(&m, profile, &mut meter)?;
      let r = crate::spirv::serialize::serialize(m)?;
+diff -ru a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+--- a/crates/metal2vulkan/src/cache/mod.rs	2026-12-29 19:45:40.144255494 +0100
++++ b/crates/metal2vulkan/src/cache/mod.rs	2026-12-29 19:45:40.145093898 +0100
+@@ -60,7 +60,7 @@
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 1698;
++pub const SEMANTICS_VERSION: u32 = 1699;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff -ru a/crates/metal2vulkan/src/lower/texture/mod.rs b/crates/metal2vulkan/src/lower/texture/mod.rs
+--- a/crates/metal2vulkan/src/lower/texture/mod.rs	2026-12-29 19:45:40.136403793 +0100
++++ b/crates/metal2vulkan/src/lower/texture/mod.rs	2026-12-29 19:45:40.137345722 +0100
+@@ -1979,6 +1979,17 @@
+     if shape.dim == ImageDim::Buffer || shape.depth || shape.ms {
+         return Ok(false);
+     }
++    // A device that samples natively answers a converted texture as any other: the texels are an
++    // ordinary color image, and the emulation is about 1,000 instructions a sample.
++    if cx
++        .profile
++        .fields()
++        .enabled
++        .properties
++        .contains(&crate::device::requirements::VkProperty::DeviceSampling)
++    {
++        return Ok(false);
++    }
+     let s = slot_of(cx, index)?;
+     if s.storage() {
+         return Ok(false);
+diff -ru a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
+--- a/crates/metal2vulkan/src/metal/format/mod.rs	2026-12-29 19:45:40.120548487 +0100
++++ b/crates/metal2vulkan/src/metal/format/mod.rs	2026-12-29 19:45:40.121457744 +0100
+@@ -958,8 +958,10 @@
+     use crate::bind::{YCbCrCodes, YCbCrOutput};
+     let format = match ycbcr_format(pf)
+         .and_then(YCbCrCodes::of)
+-        .map(|c| (c.output, c.bits))
++        .map(|c| (c.output, if c.small() { 0 } else { c.bits }))
+     {
++        Some((YCbCrOutput::Converted, 0)) => vk::Format::R8G8B8A8_UNORM,
++        Some((YCbCrOutput::Srgb, 0)) => vk::Format::R8G8B8A8_SRGB,
+         Some((YCbCrOutput::Converted, _)) => vk::Format::R16G16B16A16_SFLOAT,
+         Some((YCbCrOutput::Srgb, _)) => vk::Format::R32G32B32A32_SFLOAT,
+         Some((YCbCrOutput::Codes, 8)) => vk::Format::R8G8B8A8_UNORM,
+diff -ru a/crates/metal2vulkan/src/metal/format/tests.rs b/crates/metal2vulkan/src/metal/format/tests.rs
+--- a/crates/metal2vulkan/src/metal/format/tests.rs	2026-12-29 19:45:40.128332580 +0100
++++ b/crates/metal2vulkan/src/metal/format/tests.rs	2026-12-29 19:45:40.129564954 +0100
+@@ -271,6 +271,11 @@
+                     | FormatEmulation::YCbCrRendered
+                     | FormatEmulation::YCbCrPassRefused
+             );
++            // This port's 8-bit images of 8-bit 4:2:0 codes: the twin's curve is the sampler's.
++            let small = ycbcr_format(pf)
++                .and_then(crate::bind::YCbCrCodes::of)
++                .is_some_and(|codes| codes.small());
++            let decoded = decoded && !small;
+             assert_eq!(
+                 (pf.name().contains("sRGB") || pf.name().ends_with("SRGB")) && !decoded,
+                 name.contains("_SRGB"),
 diff -ru a/crates/metal2vulkan-runtime/src/blit_texture.rs b/crates/metal2vulkan-runtime/src/blit_texture.rs
---- a/crates/metal2vulkan-runtime/src/blit_texture.rs	2026-12-29 18:53:04.200171400 +0100
-+++ b/crates/metal2vulkan-runtime/src/blit_texture.rs	2026-12-29 18:53:04.205959777 +0100
+--- a/crates/metal2vulkan-runtime/src/blit_texture.rs	2026-12-29 19:45:40.087510586 +0100
++++ b/crates/metal2vulkan-runtime/src/blit_texture.rs	2026-12-29 19:45:40.088779253 +0100
 @@ -1725,7 +1725,20 @@
          // Metal's filter, computed (`mipmap_filter.rs`), where the device runs it; no blit, so
          // no check. An extended-range format, which no blit filters, is refused without it.
@@ -231,15 +433,15 @@ diff -ru a/crates/metal2vulkan-runtime/src/blit_texture.rs b/crates/metal2vulkan
          }
          let (image, aspects) = (texture.raw_image()?, texture_aspects(texture.image_plan()?));
 diff -ru a/crates/metal2vulkan-runtime/src/owned_kernel.rs b/crates/metal2vulkan-runtime/src/owned_kernel.rs
---- a/crates/metal2vulkan-runtime/src/owned_kernel.rs	2026-12-29 18:53:04.202419696 +0100
-+++ b/crates/metal2vulkan-runtime/src/owned_kernel.rs	2026-12-29 18:53:04.207855516 +0100
+--- a/crates/metal2vulkan-runtime/src/owned_kernel.rs	2026-12-29 19:45:40.096011782 +0100
++++ b/crates/metal2vulkan-runtime/src/owned_kernel.rs	2026-12-29 19:45:40.096877627 +0100
 @@ -75,7 +75,8 @@
      /// `bind::ycbcr_convert_module`: a YCbCr texture's texels converted from its surface's two
      /// planes into its image (`ycbcr.rs`), which it binds as a storage image: converted values,
      /// or (`YCbCrOutput::Codes`) the packed codes.
 -    YCbCrConvert(YCbCrOutput),
-+    /// The second: of narrow planes (`YCbCrPlanes::narrow`).
-+    YCbCrConvert(YCbCrOutput, bool),
++    /// The second: of narrow planes (`YCbCrPlanes::narrow`); the third: 8-bit texels (`YCbCrCodes::small`).
++    YCbCrConvert(YCbCrOutput, bool, bool),
      /// `bind::two_plane_texels_module`: a heap's two-plane extended-range texture's texels moved
      /// between its image and its two planes in the heap's bytes (`texture/heap_two_planes.rs`).
      TwoPlaneTexels,
@@ -257,10 +459,10 @@ diff -ru a/crates/metal2vulkan-runtime/src/owned_kernel.rs b/crates/metal2vulkan
                  Ok((module.spirv.to_vec(), 5, 0))
              }
 -            OwnedModule::YCbCrConvert(output) => {
-+            OwnedModule::YCbCrConvert(output, narrow) => {
++            OwnedModule::YCbCrConvert(output, narrow, small) => {
                  let module =
 -                    metal2vulkan::bind::ycbcr_convert_module(device.compile_device(), output)
-+                    metal2vulkan::bind::ycbcr_convert_module(device.compile_device(), output, narrow)
++                    metal2vulkan::bind::ycbcr_convert_module(device.compile_device(), output, narrow, small)
                          .map_err(Error::Compile)?;
                  Ok((module.spirv.to_vec(), 2, 0))
              }
@@ -269,7 +471,7 @@ diff -ru a/crates/metal2vulkan-runtime/src/owned_kernel.rs b/crates/metal2vulkan
      index_rewrites: HashMap<(RewriteProgram, RewritePhase), OwnedKernel>,
      rotate_texels: Option<OwnedKernel>,
 -    ycbcr_converts: HashMap<YCbCrOutput, OwnedKernel>,
-+    ycbcr_converts: HashMap<(YCbCrOutput, bool), OwnedKernel>,
++    ycbcr_converts: HashMap<(YCbCrOutput, bool, bool), OwnedKernel>,
      two_plane_texels: Option<OwnedKernel>,
      plane_bytes_copy: Option<OwnedKernel>,
      ycbcr_write: Option<OwnedKernel>,
@@ -278,7 +480,7 @@ diff -ru a/crates/metal2vulkan-runtime/src/owned_kernel.rs b/crates/metal2vulkan
                  self.index_rewrites.get(&(program, phase)).copied()
              }
 -            OwnedModule::YCbCrConvert(output) => self.ycbcr_converts.get(&output).copied(),
-+            OwnedModule::YCbCrConvert(output, narrow) => self.ycbcr_converts.get(&(output, narrow)).copied(),
++            OwnedModule::YCbCrConvert(output, narrow, small) => self.ycbcr_converts.get(&(output, narrow, small)).copied(),
              OwnedModule::UnusedBits(form, words) => self.unused_bits.get(&(form, words)).copied(),
              OwnedModule::CompressedBlit(rule) => self.compressed_blits.get(&rule).copied(),
              OwnedModule::ExtendedShadowLoad(form) => self.extended_shadow_loads.get(&form).copied(),
@@ -288,8 +490,8 @@ diff -ru a/crates/metal2vulkan-runtime/src/owned_kernel.rs b/crates/metal2vulkan
              }
 -            OwnedModule::YCbCrConvert(output) => {
 -                self.ycbcr_converts.insert(output, kernel);
-+            OwnedModule::YCbCrConvert(output, narrow) => {
-+                self.ycbcr_converts.insert((output, narrow), kernel);
++            OwnedModule::YCbCrConvert(output, narrow, small) => {
++                self.ycbcr_converts.insert((output, narrow, small), kernel);
              }
              OwnedModule::UnusedBits(form, words) => {
                  self.unused_bits.insert((form, words), kernel);
@@ -303,9 +505,18 @@ diff -ru a/crates/metal2vulkan-runtime/src/owned_kernel.rs b/crates/metal2vulkan
              | OwnedModule::CompressedBlit(_)
              | OwnedModule::ExtendedShadowLoad(_)
 diff -ru a/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs b/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs
---- a/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs	2026-12-29 18:53:04.201412380 +0100
-+++ b/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs	2026-12-29 18:53:04.208645669 +0100
-@@ -170,7 +170,8 @@
+--- a/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs	2026-12-29 19:45:40.104052287 +0100
++++ b/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs	2026-12-29 19:45:40.105000667 +0100
+@@ -41,6 +41,8 @@
+ /// 8-bit codes as `RGBA8Unorm` ones, alpha 255, written as their packed words.
+ fn image_formats(codes: YCbCrCodes) -> [Format; 2] {
+     match (codes.output, codes.bits) {
++        (YCbCrOutput::Converted, _) if codes.small() => [Format::R8G8B8A8_UNORM, Format::R32_UINT],
++        (YCbCrOutput::Srgb, _) if codes.small() => [Format::R8G8B8A8_SRGB, Format::R32_UINT],
+         (YCbCrOutput::Codes, 8) => [Format::R8G8B8A8_UNORM, Format::R32_UINT],
+         (YCbCrOutput::Codes, _) => [Format::A2B10G10R10_UNORM_PACK32, Format::R32_UINT],
+         (YCbCrOutput::Srgb, _) => [Format::R32G32B32A32_SFLOAT; 2],
+@@ -170,7 +172,8 @@
              usage: ImageUsageFlags::STORAGE,
          })?;
          let (raw, at) = texels.buffer.at(span.start);
@@ -316,8 +527,8 @@ diff -ru a/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs b/crates/metal
          let copies = ShadowCopies {
              source: ShadowSource::Converted {
 diff -ru a/crates/metal2vulkan-runtime/src/ycbcr.rs b/crates/metal2vulkan-runtime/src/ycbcr.rs
---- a/crates/metal2vulkan-runtime/src/ycbcr.rs	2026-12-29 18:53:04.200474820 +0100
-+++ b/crates/metal2vulkan-runtime/src/ycbcr.rs	2026-12-29 18:53:04.207042870 +0100
+--- a/crates/metal2vulkan-runtime/src/ycbcr.rs	2026-12-29 19:45:40.112088454 +0100
++++ b/crates/metal2vulkan-runtime/src/ycbcr.rs	2026-12-29 19:45:40.113018921 +0100
 @@ -126,6 +126,7 @@
  //!   textures through handles reads its sampler from memory and is refused where it can reach the
  //!   texture (`MappedTextureSampling`, as the texture's address-mode map is).
@@ -441,7 +652,7 @@ diff -ru a/crates/metal2vulkan-runtime/src/ycbcr.rs b/crates/metal2vulkan-runtim
          let (identity, range) = staging.tracked(0..BYTES_AT + held);
          let shape = YCbCrConvertModule::shape(planes);
 -        let kernel = device.owned_kernel(OwnedModule::YCbCrConvert(planes.codes.output))?;
-+        let kernel = device.owned_kernel(OwnedModule::YCbCrConvert(planes.codes.output, planes.narrow()))?;
++        let kernel = device.owned_kernel(OwnedModule::YCbCrConvert(planes.codes.output, planes.narrow(), planes.codes.small()))?;
          let set = OwnedSet {
              images: Vec::new(),
              storage_images: vec![view],

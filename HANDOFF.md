@@ -176,6 +176,14 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   `tools/set-logical-size.py` + `mkadt.py --canvas=828x1792@2`: iOS draws the iPhone 11's screen, 46% fewer pixels, and the GPU present scales it.
   The overlay removes MobileGestalt's cache, which remembers the old screen. Guess, not yet seen: GPU-bound scenes gain, text is softer, and @2x
   artwork missing from the iPhone12,3 image falls back to @3x. Way back: boot `mios28`.
+- **App switcher, far cards (live 2026-12-29 19:33, in `mios35`, not booted yet)**: the full-screen pass took 10.4 ms with several cards visible. Shader dumps
+  (`IR3_SHADER_DEBUG=shaderdb,nocache,fs`, `shadery.py`, `shader-tekst.py`) showed 1100-1800 instructions a pixel: metal2vulkan filters a converted two-plane
+  YCbCr texture (every app snapshot) by four fetches and integer sums, even under native device sampling. `lower::texture::ycbcr_texture` now answers no where the
+  profile has `DeviceSampling`, so the sampler filters it; `SEMANTICS_VERSION` 1699 drops the cached modules. Same patch file as below. Pass 10.4 -> 5.4 ms;
+  switcher frames over 20 ms 31-41 % -> 20-25 %, 44-49 -> 48-51 fps (three runs each); frames over 25 ms did not change, so those are not the GPU's.
+  8-bit 4:2:0 snapshots also convert to RGBA8 instead of RGBA16F/32F now: less memory, no speed change measured.
+  Blank cards were apps with `@3x` snapshots only, from before the 828x1792 change; opening each once made `@2x` ones.
+  `slad-gest.sh` used to leave the interface running with tracing on, which costs about 12 fps; it restarts the interface at the end now.
 - **App switcher, opening and closing apps (live on the phone 2026-12-29 18:31, in `mios34`, not booted yet)**: per-pass GPU trace (`phone/turnip-wrapper/slad-gest.sh`,
   `slad-suma.py`) of the switcher: 2.0 of 4.1 s of GPU time converted app snapshots (two-plane YCbCr surfaces) again for every card in every frame, 9 ms a card,
   18.5 ms full screen. The runtime converts at each use because it cannot tell that the bytes are unchanged. Now it compares a checksum of the bytes and skips after
