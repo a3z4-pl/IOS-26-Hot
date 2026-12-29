@@ -330,3 +330,41 @@ cepheus_flip_now(uint8_t *fb)
 	int64_t late = (int64_t)(now - grid);
 	return late > -(int64_t)FLIP_PERIOD / 4 && late < (int64_t)FLIP_PERIOD / 4 ? grid : now;
 }
+
+/*
+ * AppleCLCD::presentGPU, called by AppleCLCD::present with one frame's record (surface ids at 0x54, layer mask at 0x104).
+ * It only takes a mask with a single bit; for anything else present() copies the frame 1:1 with the CPU, which on a screen
+ * smaller than the panel shows it shrunken between black bars. Core Animation at times sets the bits of two more layers
+ * that have no surface (search with the keyboard dragged: mask 7, ids 1 and 2 zero): those are dropped here. Should more
+ * than one layer with a surface ever come, the lowest, the whole screen, is scaled as usual, and the log says so.
+ */
+bool _ZN9AppleCLCD10presentGPUEPKh(void *clcd, const uint8_t *rec);
+
+bool
+cepheus_flip_present(void *clcd, uint8_t *rec)
+{
+	static uint32_t emptied, reduced;
+	uint32_t *mask = (uint32_t *)(rec + 0x104), had = *mask, m = 0;
+
+	for (uint32_t k = 0; k < 4; k++) {
+		if ((had & (1u << k)) && *(const uint32_t *)(rec + 0x54 + 4 * k)) {
+			m |= 1u << k;
+		}
+	}
+	if (m && m != had) {
+		if (emptied++ == 0) {
+			printf("cepheus flip: layers without a surface dropped, mask %x -> %x\n", had, m);
+		}
+	}
+	if (m & (m - 1)) {
+		if ((reduced++ % 1000) == 0) {
+			printf("cepheus flip: %u frames of several layers (mask %x, surfaces %u %u %u %u), only the lowest shown\n", reduced, m,
+			    *(uint32_t *)(rec + 0x54), *(uint32_t *)(rec + 0x58), *(uint32_t *)(rec + 0x5c), *(uint32_t *)(rec + 0x60));
+		}
+		m &= -m;
+	}
+	if (m) {
+		*mask = m;
+	}
+	return _ZN9AppleCLCD10presentGPUEPKh(clcd, rec);
+}

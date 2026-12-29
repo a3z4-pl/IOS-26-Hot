@@ -20,6 +20,7 @@ REDIRECT = (    # calls of (2) inside (1) go to (3); how many there have to be, 
     ('_sweet_gpu_present', '_a6_blit_ib', '_cepheus_flip_blit', None),
     ('_sweet_gpu_present', '_a6_submit_ib_async', '_cepheus_flip_submit', 1),
     ('__ZN9AppleCLCD10vsyncFiredEP8OSObjectP18IOTimerEventSource', '_mach_absolute_time', '_cepheus_flip_now', None),
+    ('__ZN9AppleCLCD7presentEPKh', '__ZN9AppleCLCD10presentGPUEPKh', '_cepheus_flip_present', 1),
 )
 NOP = 0xd503201f
 

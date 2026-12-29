@@ -99,6 +99,15 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   back, taking the file away for the restart breaks it again. Cause, from `inject_sysfix.c`: a CABackdropLayer made while glass is off gets
   setEnabled:NO for good. From `mios30` (not booted yet) the local boot helper makes the file at once, and late again after a boot that did not
   last 90 s. Pulling the sheet with refraction: about 53 fps.
+- **Shrunken frames between black bars (cause found on the phone, fix built into `mios30`, not booted yet)**: while search is dragged with the
+  keyboard up, Core Animation sends a layer mask of 7 in which only layer 0 has a surface. `AppleCLCD::presentGPU` refuses any mask with more than one
+  bit, so `present()` copied the 828x1792 frame 1:1 with the CPU: 0.77 scale, centred, black around it (up to ~150 frames per drag, counted by
+  `gpu_fallback_count` in `hotdiag json`). `cepheus_flip_present()` in `tools/cepheus_flip.c` drops layers without a surface first. Reproduce with
+  `warstwy-test.sh`. Clearing CA's "supports detaching" flags in backboardd did not help. Probably also the flicker in search (not verified).
+- **Search re-laid out the keyboard on every scroll step (fixed live, in `mios30`)**: `-[SearchUICollectionViewController scrollViewDidScroll:]` calls
+  `selectAll:` each time. `szukaj.h` skips it when the field is empty. Frames over 25 ms: 5-6 with it against 19-22 without; Spotlight's CPU time about
+  half. Off: `/private/var/local/bez-szukaj`. Not explained yet: 2-5 frames over 45 ms when search opens; one crash of Spotlight in
+  Espresso/MPSNeuralNetwork (memmove from address 0 while a model loads).
 - **Volume bar on the right, and a frame hand-over thread that did not pay off (2026-12-29; library live on the phone, in image `mios30`, not booted yet).**
   - `glosnosc.h`: the Mi 9 has its volume keys on the right. `-[SBElasticValueViewController centerForState:sliderSize:bounds:]` computes the bar's centre from the left edge; in portrait (axis 2) its x is mirrored. Checked by calling `increaseVolume` from SpringBoard and taking a screenshot; the physical keys were not tried. Off: `/private/var/local/glosnosc-lewa`.
   - `oddawanie.h`: `finish_update` waits in `waitUntilScheduled` before `SwapEnd`; a separate thread now can do both. Two alternating rounds, frames over 25 ms: Control Center 2 and 3 (of ~205) with it, 5 and 3 (of ~198) without; search 21 and 21 (of ~145) with it, 20 and 23 (of 142) without. No useful gain, so it is OFF unless `/private/var/local/oddawanie` exists before backboardd starts.

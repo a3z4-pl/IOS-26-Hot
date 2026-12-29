@@ -64,14 +64,16 @@ static void (*o_okno)(ob, ob);
 static void okno_potem(void *w) { if (!((signed char (*)(ob, ob))c_msg)(w, s_ishid) && !((signed char (*)(ob, ob))c_msg)(w, s_key)) o_okno(w, c_sel("makeKeyAndVisible")); c_rel(w); }
 static void n_okno(ob w, ob c) { c_n[5]++; if (bez('k')) { o_okno(w, c); return; } ((void (*)(ob, ob, int))c_msg)(w, s_hid, 0); c_po(c_czas(0, 1200000000ll), c_gl, c_ret(w), okno_potem); }
 #include "glosnosc.h"
+#include "szukaj.h"
 __attribute__((constructor)) static void centrum_start(void)
 {
-	if (strcmp(getprogname(), "SpringBoard")) return;
+	int szuk = !strcmp(getprogname(), "Spotlight"); if (!szuk && strcmp(getprogname(), "SpringBoard")) return;
 	void *g = (void *)-2;
 #define D(z, n) *(void **)&z = dlsym(g, n); if (!z) { c_log("brak " n); return; }
 	D(c_kl, "objc_getClass") D(c_sel, "sel_registerName") D(c_ret, "objc_retain") D(c_rel, "objc_release") D(c_met, "class_getInstanceMethod") D(c_msg, "objc_msgSend") D(c_imp, "method_getImplementation") D(c_ust, "method_setImplementation")
 	D(c_typ, "method_getTypeEncoding") D(c_dod, "class_addMethod") D(c_po, "dispatch_after_f") D(c_czas, "dispatch_time") D(c_gl, "_dispatch_main_q") D(c_watek, "pthread_main_np")
 	s_bounds = c_sel("bounds"); s_super = c_sel("superview"); s_trans = c_sel("setTransform:"); s_frame = c_sel("setFrame:"); s_alpha = c_sel("setAlpha:"); s_hid = c_sel("setHidden:"); s_ishid = c_sel("isHidden"); s_key = c_sel("isKeyWindow"); s_frame_g = c_sel("frame");
+	if (szuk) { podepnij("SPUITextField", "selectAll:", (ob)n_zazn, &o_zazn); c_log("szukaj: start"); return; }
 	if (!c_kl("SBControlCenterWindow")) { c_log("brak okna Centrum"); return; }
 	podepnij("MTMaterialLayer", "setScale:", (ob)n_ska, &o_ska);
 	podepnij("CCUIStatusBar", "initWithFrame:screen:", (ob)n_pas, &o_pas);
