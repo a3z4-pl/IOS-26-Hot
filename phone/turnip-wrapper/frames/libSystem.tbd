@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios ]
+install-name: '/usr/lib/libSystem.B.dylib'
+current-version: 1351
+exports:
+  - targets: [ arm64-ios ]
+    symbols: [ _open, _pread, _proc_pid_rusage, _write, _atoi, _usleep, _memcmp, _malloc, _clock_gettime_nsec_np, dyld_stub_binder ]
+...

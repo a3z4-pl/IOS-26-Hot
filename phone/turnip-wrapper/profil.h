@@ -52,3 +52,26 @@ static void profil(void)	/* wołane z nakładki, w zwykłym miejscu, nie w obsł
 	pr_n = 0; struct { void *h; unsigned m; int f; } a = { (void *)pr_sygnal, 0, 0x42 }; sigaction(27, &a, 0);	/* SA_SIGINFO | SA_RESTART */
 	__atomic_store_n(&pr_stan, 1, __ATOMIC_RELEASE); void *w; if (!pthread_create(&w, 0, pr_watek, 0)) pthread_detach(w);
 }
+
+/* Profil innego procesu niż backboardd: gdy przy ładowaniu nakładki istnieje plik profil-NAZWA, własny wątek czeka na profil-start, a kończy na profil-stop. */
+static void *pr_pilot(void *u)
+{
+	(void)u; char b[1200];
+	for (;; usleep(50000)) {
+		if (access("/private/var/local/profil-start", 0) || unlink("/private/var/local/profil-start")) continue;
+		if (!pr) pr = calloc(PROBEK + 1, sizeof(probka)); if (!pr) return 0;
+		for (int k = 0; k < PROBEK; k++) { pr[k].w = 0; for (int j = 0; j < GLEB; j++) pr[k].pc[j] = 0; }
+		pr_n = 0; struct { void *h; unsigned m; int f; } a = { (void *)pr_sygnal, 0, 0x42 }; sigaction(27, &a, 0);
+		__atomic_store_n(&pr_stan, 1, __ATOMIC_RELEASE); void *w; if (!pthread_create(&w, 0, pr_watek, 0)) pthread_detach(w);
+		while (__atomic_load_n(&pr_stan, __ATOMIC_ACQUIRE) == 1 && access("/private/var/local/profil-stop", 0)) usleep(20000);
+		__atomic_store_n(&pr_stan, 0, __ATOMIC_RELEASE); unlink("/private/var/local/profil-stop"); usleep(50000);
+		int f = open("/private/var/local/profil-obrazy.txt", 0x601, 0666);
+		for (unsigned k = 0; k < _dyld_image_count(); k++) { const char *im = _dyld_get_image_name(k); if (im && strlen(im) < 1000) write(f, b, (ul)snprintf(b, sizeof(b), "%p %s\n", _dyld_get_image_header(k), im)); }
+		close(f); f = open("/private/var/local/profil.bin", 0x601, 0666); write(f, pr, sizeof(probka) * PROBEK); close(f);
+	}
+}
+__attribute__((constructor)) static void pr_start(void)
+{
+	char b[200]; snprintf(b, sizeof(b), "/private/var/local/profil-%s", getprogname());
+	void *w; if (strcmp(getprogname(), "backboardd") && !access(b, 0) && !pthread_create(&w, 0, pr_pilot, 0)) pthread_detach(w);
+}

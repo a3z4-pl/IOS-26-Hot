@@ -63,6 +63,13 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   Same boot, fixes off / on, two short runs each: GPU 18.7 and 20.6 / 13.7 and 12.7 ms per frame; frame rate 42.6 and 46.4 / 45.4 and 49.6,
   a difference no larger than the spread between runs. Large images are checked a quarter at a time, so a small change can show up to 3 uses late.
   Off switches: `/private/var/local/bez-pomijania-kopii`, `/private/var/local/bez-szybkich-shaderow`, then restart backboardd.
+- **Fast flicks between home pages (in `mios23`, installed live on `mios22`, 2026-12-29)**: the average (~50 fps) hid two 40-98 ms frames
+  about 50 ms into every quick flick. `phone/turnip-wrapper/frames/` reads one row of panel memory every ~2 ms and shows the frames that really
+  reach the panel, with CPU time per process. SpringBoard was busy: it creates every icon view of a page when the page comes in and drops them
+  when it leaves. `strony.h` makes `-[SBRootFolderView additionalPartialPagesToKeepVisible]` return 3 (off: `/private/var/local/bez-stron-w-pamieci`).
+  Longest frame 23-40 ms, 11-13 frames in the first 200 ms instead of 6-11 (A/B/A/B, same boot). The user confirms it is smoother.
+  Still open: frames of 25-40 ms while two pages are visible and ~30 ms per frame in Control Center, both spent in backboardd (HotMetal2 encode).
+  Also open: one measurement gave 30 fps on the interface as booted and 50-55 after restarting it; not explained.
 - **What limits the frame rate: one backboardd thread** (sampled from inside, `phone/turnip-wrapper/profil.h`: a thread signals every running thread
   each ms; ITIMER_PROF is useless here, it lands on kernel exits). About 85% of backboardd's CPU is the drawing thread, all of backboardd 22 to 24 ms
   per frame while dragging: HotMetal2 about 45% (flat, no single hot spot), QuartzCore 15%, our wrapper 9%. The thread only used the A76 cores but
