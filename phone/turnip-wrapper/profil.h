@@ -28,7 +28,7 @@ static void pr_sygnal(int s, void *i, void *u)
 	const u64 *ss = (const u64 *)(*(char **)((char *)u + 48) + 16); u64 fp = ss[29], lr = ss[30], sp = ss[31], pc = ss[32];
 	u64 ja; __asm__ volatile ("mrs %0, tpidrro_el0" : "=r"(ja));		/* bez pthread_*: w obsłudze sygnału potrafią przerwać proces */
 	int er = *__error(); u64 str = sp >> 14;
-	probka *p = &pr[n]; u64 cp; __asm__ volatile ("mrs %0, tpidr_el0" : "=r"(cp)); p->w = (ja & ~7ull) | (cp & 7);		/* numer rdzenia */ p->pc[0] = pc; p->pc[1] = lr;
+	probka *p = &pr[n]; u64 cp; __asm__ volatile ("mrs %0, tpidr_el0" : "=r"(cp)); p->w = (ja & ~7ull) | (cp & 7);		/* numer rdzenia */ u64 cz; __asm__ volatile ("mrs %0, cntvct_el0" : "=r"(cz)); p->pc[0] = (pc & 0x7fffffffffull) | cz / 19200 << 39;	/* górne 25 bitów: ms zegara */ p->pc[1] = lr;
 	for (int k = 2; k < GLEB; k++) {
 		if (fp < sp || fp - sp > 1u << 20 || fp & 15) break;
 		if (fp >> 14 != str) { char w = 0; if (mincore((void *)(fp & ~16383ull), 16384, &w) || !(w & 1)) break; str = fp >> 14; }

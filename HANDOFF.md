@@ -99,6 +99,14 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   back, taking the file away for the restart breaks it again. Cause, from `inject_sysfix.c`: a CABackdropLayer made while glass is off gets
   setEnabled:NO for good. From `mios30` (not booted yet) the local boot helper makes the file at once, and late again after a boot that did not
   last 90 s. Pulling the sheet with refraction: about 53 fps.
+- **Correction: long frames counted by one changed row**: the frame recorder took a frame as new only when panel row 815 had changed, so a still picture
+  looked like a gap of ~100 ms. Since the three buffers of `mios29` it counts changes of the scan-out address. The "100 ms frame at every opening of search"
+  was such an artefact: recorded frames come every 16-37 ms there. Real and still open: the picture stands still for ~60 ms after the finger is
+  lifted when search is closed. Older numbers of frames over 25/45 ms from this recorder deserve the same doubt.
+- **Where backboardd's CPU goes, by layer** (6000 samples each, malloc and memcpy charged to their caller; pages / Control Center): metal2vulkan and
+  bridge 40 / 46 %, Core Animation 29 / 26 %, Turnip 9 / 12 %, HotMetal2 front 9 / 8 %, our wrapper 8 / 4 %, IOKit 4 / 4 %. So about 57-62 % lies below
+  the Metal front, the most a native driver could take away, less its own cost. Candidates read, none tried here: relish-gpu (same `nmb_*` front and
+  NativeAdreno ABI, Adreno 640, iOS 27) and Arcturus / hakios-metal of iPadOS-nabu (Adreno 640, MIT, another kernel ABI).
 - **Shrunken frames between black bars (fixed, confirmed on the phone with `mios30`, 2026-12-29)**: while search is dragged with the
   keyboard up, Core Animation sends a layer mask of 7 in which only layer 0 has a surface. `AppleCLCD::presentGPU` refuses any mask with more than one
   bit, so `present()` copied the 828x1792 frame 1:1 with the CPU: 0.77 scale, centred, black around it (up to ~150 frames per drag, counted by
@@ -106,8 +114,8 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   `warstwy-test.sh`. Clearing CA's "supports detaching" flags in backboardd did not help. With `mios30`: 0 unscaled frames in 5 drags (1031 frames; ~140 per
   drag before), no bars or flashes in recordings of dragging and typing. Left: 4 frames with "no surface" once, right after an interface restart.
 - **Search re-laid out the keyboard on every scroll step (fixed live, in `mios30`)**: `-[SearchUICollectionViewController scrollViewDidScroll:]` calls
-  `selectAll:` each time. `szukaj.h` skips it when the field is empty. Frames over 25 ms: 5-6 with it against 19-22 without; Spotlight's CPU time about
-  half. Off: `/private/var/local/bez-szukaj`. Not explained yet: 2-5 frames over 45 ms when search opens; one crash of Spotlight in
+  `selectAll:` each time. `szukaj.h` skips it when the field is empty. Measured again with the corrected recorder (below), empty field: frames over
+  25 ms 2 with it against 21-22 without, of ~325-343; Spotlight's CPU time about half. With text in the field no difference either way. Off: `/private/var/local/bez-szukaj`. Not explained yet: one crash of Spotlight in
   Espresso/MPSNeuralNetwork (memmove from address 0 while a model loads).
 - **Volume bar on the right, and a frame hand-over thread that did not pay off (2026-12-29; library live on the phone, in image `mios30`, not booted yet).**
   - `glosnosc.h`: the Mi 9 has its volume keys on the right. `-[SBElasticValueViewController centerForState:sliderSize:bounds:]` computes the bar's centre from the left edge; in portrait (axis 2) its x is mirrored. Checked by calling `increaseVolume` from SpringBoard and taking a screenshot; the physical keys were not tried. Off: `/private/var/local/glosnosc-lewa`.
