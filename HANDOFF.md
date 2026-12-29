@@ -5,6 +5,19 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+### XIAOMI MI 9 (`cepheus`): LESS POWER AND HEAT WHILE NOTHING MOVES (image `mios36`, 2026-12-29)
+- **Before (measured, on battery, screen on, nothing touched)**: about 844 mA (3.2 W), SoC sensors up to 63 C; 80 C while swiping. The CPU clocks did
+  not drop at 77 C and page swiping stayed at 59.7 fps, so heat was not what made frames late. Reasons found: MC0/SH0 voted to the top for good,
+  the GPU at 675 MHz for good, and the clock icon's second hand (10 frames a second) kept the CPU governor in its top tier.
+- **`tools/cepheus_calm.c`** (goes in through `tools/inject-touch.py`): the CPU governor ignores GPU submits and frame rates below about 15 fps; its
+  screen-on idle clocks are 941/1056/1056 MHz; a thread that follows it votes MC0/SH0 to `0x800` and the GPU to 257 MHz (GMU HFI message 30) and
+  back up on touch, keys, 4 frames within 200 ms or two busy cores. A transition takes 1.0-1.6 ms. `cepcalm=0` turns it off; `cepddr=`, `cepgpu=`.
+- **After (same screen)**: 541 and 561 mA (2.1 W), up to 53 C; pages 59.8-60.0 fps, app switcher 50-52 fps. A third reading averaged 708 mA with
+  the current jumping from 554 to 860 mA; not explained.
+- **Do not lower the bus while something moves**: `0x800` during page swiping gave 40 fps instead of 60.
+- **Still open**: the GPU is never powered down (no slumber), cores idle in plain WFI, `adspd` uses about 25 % of a core with no sound playing.
+- **Tools**: `phone/turnip-wrapper/temp.sh` (tsens, clocks, battery), `pobor.sh` (battery draw), `cpu.sh` (CPU by process).
+
 ### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, WI-FI, NO MORE FREEZE (image `mios22`, kernel `0151` patched, 2026-12-28)
 - **Kernel**: the ready-made `0151` with the Mi 9 parts patched into the binary (no Mac needed): `tools/inject-touch.py` (touch driver of
   patch `0152`, plus `tools/cepheus_pool.c`) and `tools/set-panel-height.py` (2340 lines). Not built from source yet.

@@ -22,6 +22,13 @@ REDIRECT = (    # calls of (2) inside (1) go to (3); how many there have to be, 
     ('__ZN9AppleCLCD10vsyncFiredEP8OSObjectP18IOTimerEventSource', '_mach_absolute_time', '_cepheus_flip_now', None),
     ('__ZN9AppleCLCD7presentEPKh', '__ZN9AppleCLCD10presentGPUEPKh', '_cepheus_flip_present', 1),
 )
+CALM = (       # the same for cepheus_calm.c
+    ('_sweet_hid_key', '_sweet_cpufreq_boost', '_cepheus_calm_touch', 1),
+    ('_sweet_hid_touch', '_sweet_cpufreq_boost', '_cepheus_calm_touch', 1),
+    ('__ZN26SweetAcceleratorUserClient8v2MethodEjPKvjPvPj', '_sweet_cpufreq_boost', '_cepheus_calm_submit', 1),
+    ('__ZN29IOMobileFramebufferUserClient14externalMethodEjP25IOExternalMethodArgumentsP24IOExternalMethodDispatchP8OSObjectPv',
+     '_sweet_cpufreq_note_swap', '_cepheus_calm_swap', 1),
+)
 NOP = 0xd503201f
 
 
@@ -88,7 +95,7 @@ def main():
     assert source.count(entry_line) == 1
     pool = open(os.path.join(HERE, 'cepheus_pool.c')).read()
     head, tail = source.split(entry_line)
-    tail = tail.replace('\tPE_parse_boot_argn("ceptouch"', '\tcepheus_pool_init();\n\tcepheus_battery_init();\n\tcepheus_use_init();\n\tPE_parse_boot_argn("ceptouch"', 1)
+    tail = tail.replace('\tPE_parse_boot_argn("ceptouch"', '\tcepheus_pool_init();\n\tcepheus_battery_init();\n\tcepheus_use_init();\n\tcepheus_calm_init();\n\tPE_parse_boot_argn("ceptouch"', 1)
     assert 'cepheus_battery_init();' in tail
     # and frames without tearing (cepheus_flip.c); --no-flip leaves them out
     flip = '' if '--no-flip' in sys.argv else open(os.path.join(HERE, 'cepheus_flip.c')).read()
@@ -96,7 +103,9 @@ def main():
     battery = open(os.path.join(HERE, 'cepheus_battery.c')).read()
     # and use counts of surfaces (cepheus_use.c)
     use = open(os.path.join(HERE, 'cepheus_use.c')).read()
-    source = head + pool + flip + battery + use + entry_line + tail
+    # and less power while nothing moves (cepheus_calm.c, needs the flip's declarations)
+    calm = open(os.path.join(HERE, 'cepheus_calm.c')).read() if flip else 'static void cepheus_calm_init(void) {}\n'
+    source = head + pool + flip + battery + use + calm + entry_line + tail
     K, D = MachO(open(kernel, 'rb').read()), compile_driver(source)
     ksym = {}
     for name, t, _, v in K.sym:
@@ -208,7 +217,7 @@ def main():
     K.word(hook[0][0], 0x94000000 | (entry - hook[0][0]) >> 2 & 0x3ffffff)
     ours = {n: at[sc - 1] + v - D.sect[sc - 1]['addr'] for n, t, sc, v in D.sym if t & 0x0e}
     starts = sorted({v for vs in ksym.values() for v in vs})
-    for inside, called, new, count in REDIRECT if flip else ():
+    for inside, called, new, count in REDIRECT + CALM if flip else ():
         a = ks(inside); z = next(v for v in starts if v > a); found = []
         for pc in range(a, z, 4):
             w = K.word(pc)
