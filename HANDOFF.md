@@ -61,10 +61,16 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   empty battery, a long time without cable. From user space: `phone/tools/cepheus-battery.c` (reads; the keys
   driver shares the SPMI observer, so an answer counts only if the command register still holds our command). First readings: 59%, and on a PC port
   (SDP, 500 mA limit) the battery still LOSES 0.3 to 1.3 A. A wall charger has not been tried under iOS.
+- **Sound (started, 2026-12-29)**: `phone/adsp/` built with `-DCEPHEUS`: ADSP carveout `0x8be00000` (34 MiB), QUAT MI2S SD0, and `cs35l41.c` for the
+  Mi 9's one amplifier (I2C `0x40`, reset gpio89 NORTH). Seen in the log on `mios31`: ADSP up in 0.2 s, amplifier answers (id `0x35a40`, rev B0),
+  `adspd tone` ran to its end without an amplifier error; nobody was there to hear it. The amplifier's protection DSP is not loaded, so boost stays off and
+  the level low. After that run a second `adspd` was started and the phone stopped answering (its log could not be read); most likely the ADSP
+  restart, so `adspd` now refuses one within the same boot. Not tried yet: the version without the default topologies (they crashed the DSP on the
+  K20 Pro after about 53 s), and sound from iOS itself (HotAudio with `TIMESTAMP_PERIOD` 1024 is in the unbooted `mios32`).
 - **Photos (started, 2026-12-29)**: it crashed at launch (`PXCreateContext`): `-[_MTLDevice limits]` is all zeros here because the frontend's
   `initLimits` is empty, so every texture counts as too large and a 1x1 image is scaled to 0x0. `phone/turnip-wrapper/limity.h` fills the texture limits
   (offsets 128..156) with the Adreno 640's. Now the app opens and shows single pictures. Open: in the grid all tiles show the same picture, sometimes
-  mixed from two (with the wrapper's copy skipping on or off; the files and thumbnails are intact; guess: slices of an array texture), and some launches
+  mixed from two (with the wrapper's copy skipping on or off; the files and thumbnails are intact; NOT array slices: the grid's shaders in Tungsten's metallib take plain 2D textures; NOT the bridge's texture pool: only backboardd and SpringBoard use it), and some launches
   were black after 8 s. `fileproviderd` aborts in `-[FPDDomain volume]` at each launch, cause unknown.
 - **`make-ios26-overlay.py --inject "LIBRARY PROCESS..."`** adds a line to `inject.conf` (built, not booted yet).
 - **Smoothness (`mios21`, measured on the phone, home screen dragged without a pause)**: `phone/turnip-wrapper/` is installed as

@@ -853,6 +853,11 @@ adsp_pas_boot(void)
 		    smp2p_find_in_entry("slave-kernel", &ve) == 0) {
 			uint32_t prev = rd32(ve);
 			if (prev & 2u) {
+#ifdef CEPHEUS	/* the Mi 9 froze at the one restart of the ADSP that was tried: once per boot only */
+				adsp_log("pas: ADSP already booted in this XNU session (slave-kernel=0x%x), NOT restarting it", prev);
+				snprintf(g_status.last_error, sizeof(g_status.last_error), "ADSP restart needs a reboot");
+				return -1;
+#endif
 				adsp_log("pas: ADSP already booted in this XNU session (slave-kernel=0x%x), restarting", prev);
 				(void)adsp_pas_shutdown();
 				delay_ms(200);
@@ -1681,6 +1686,57 @@ spk_i2c_read_reg16(uint8_t addr7, uint16_t reg, uint8_t *val)
 		i2c_start_cond();
 		if (i2c_tx_byte((uint8_t)((addr7 << 1) | 1u)) == 0) {
 			*val = i2c_rx_byte(0);
+			rc = 0;
+		}
+	}
+	i2c_stop_cond();
+	i2c_bus_release();
+	return rc;
+}
+
+/* 32-bit registers, 32-bit big-endian addresses (Cirrus CS35L41) */
+static int
+i2c_tx32(uint32_t v)
+{
+	for (int s = 24; s >= 0; s -= 8) {
+		if (i2c_tx_byte((uint8_t)(v >> s)) != 0) {
+			return -1;
+		}
+	}
+	return 0;
+}
+
+int
+spk_i2c_write32(uint8_t addr7, uint32_t reg, uint32_t val)
+{
+	int rc = -1;
+
+	i2c_bus_acquire();
+	i2c_start_cond();
+	if (i2c_tx_byte((uint8_t)(addr7 << 1)) == 0 && i2c_tx32(reg) == 0 && i2c_tx32(val) == 0) {
+		rc = 0;
+	}
+	i2c_stop_cond();
+	i2c_bus_release();
+	return rc;
+}
+
+int
+spk_i2c_read32(uint8_t addr7, uint32_t reg, uint32_t *val)
+{
+	int rc = -1;
+
+	i2c_bus_acquire();
+	i2c_start_cond();
+	if (i2c_tx_byte((uint8_t)(addr7 << 1)) == 0 && i2c_tx32(reg) == 0) {
+		i2c_start_cond();
+		if (i2c_tx_byte((uint8_t)((addr7 << 1) | 1u)) == 0) {
+			uint32_t v = 0;
+
+			for (int i = 0; i < 4; i++) {
+				v = v << 8 | i2c_rx_byte(i < 3);
+			}
+			*val = v;
 			rc = 0;
 		}
 	}

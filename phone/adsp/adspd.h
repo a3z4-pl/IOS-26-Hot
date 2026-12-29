@@ -24,8 +24,15 @@
 
 /* ---- SM8150 LPASS / ADSP hardware constants ---- */
 #define PAS_ADSP                    1u
+#ifdef CEPHEUS				/* Mi 9 device tree: pil_adsp_region@8be00000 */
+#define ADSP_CARVEOUT_PA            0x8be00000ULL
+#define ADSP_CARVEOUT_SIZE          0x02200000ULL /* 34 MiB */
+#define SPK_SD_LINE                 0x0001u	/* SD0 */
+#else
 #define ADSP_CARVEOUT_PA            0x9b200000ULL
 #define ADSP_CARVEOUT_SIZE          0x01e00000ULL /* 30 MiB */
+#define SPK_SD_LINE                 0x0002u	/* SD1 */
+#endif
 
 /*
  * Uncached <4 GiB HLOS DRAM audio DMA pool at 0xC3800000 (56 MiB inside the
@@ -185,6 +192,9 @@ int      spk_i2c_read_reg16(uint8_t addr7, uint16_t reg, uint8_t *val);
 int      spk_i2c_write_reg16(uint8_t addr7, uint16_t reg, uint8_t val);
 int      spk_i2c_probe7(uint8_t addr7);
 void     spk_i2c_scan_bus(void);
+int      spk_i2c_write32(uint8_t addr7, uint32_t reg, uint32_t val);
+int      spk_i2c_read32(uint8_t addr7, uint32_t reg, uint32_t *val);
+int      cs35l41_probe_only(void);
 
 /* ---- Maxim MAX98927L/R stereo amplifier (max98927.c) ---- */
 int      max98927_init_stereo(void);

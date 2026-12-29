@@ -88,6 +88,13 @@
 
 #define ASM_DEFAULT_POPP_TOPOLOGY               0x00010be4u
 #define ASM_TOPOLOGY_NONE                       0x00010c68u
+#ifdef CEPHEUS	/* the K20 Pro port saw the DSP crash after about 53 s with the default processing */
+#define PLAY_COPP_TOPOLOGY                      ADM_TOPOLOGY_NONE
+#define PLAY_POPP_TOPOLOGY                      ASM_TOPOLOGY_NONE
+#else
+#define PLAY_COPP_TOPOLOGY                      ADM_DEFAULT_COPP_TOPOLOGY
+#define PLAY_POPP_TOPOLOGY                      ASM_DEFAULT_POPP_TOPOLOGY
+#endif
 #define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2      0x00010da5u
 #define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V4      0x0001320cu
 
@@ -703,7 +710,7 @@ q6_open_media_stream(void)
 		.mode_of_operation   = 1u,      /* ADM_PATH_PLAYBACK */
 		.endpoint_id_1       = AFE_PORT_ID_QUATERNARY_MI2S_RX,
 		.endpoint_id_2       = 0xffffu,
-		.topology_id         = ADM_DEFAULT_COPP_TOPOLOGY,
+		.topology_id         = PLAY_COPP_TOPOLOGY,
 		.dev_num_channel     = HAKIOS_AUDIO_CHANNELS,
 		.bit_width           = 16u,
 		.sample_rate         = HAKIOS_AUDIO_RATE,
@@ -719,7 +726,7 @@ q6_open_media_stream(void)
 		.mode_flags         = 0u,
 		.sink_endpoint_type = 0u,
 		.bits_per_sample    = 16u,
-		.postproc_topo_id   = ASM_DEFAULT_POPP_TOPOLOGY,
+		.postproc_topo_id   = PLAY_POPP_TOPOLOGY,
 		.dec_fmt_id         = ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V4,
 	};
 	struct {
@@ -1291,7 +1298,7 @@ adsp_q6_bringup_playback(void)
 			adsp_log("q6afe: warning: QUAD_MI2S_IBIT clock set returned error, continuing");
 		}
 	}
-	if (q6afe_start_i2s_port(AFE_PORT_ID_QUATERNARY_MI2S_RX, AFE_PORT_I2S_SD1, 1) != 0) {
+	if (q6afe_start_i2s_port(AFE_PORT_ID_QUATERNARY_MI2S_RX, SPK_SD_LINE, 1) != 0) {
 		snprintf(g_status.last_error, sizeof(g_status.last_error), "Q6AFE 0x1006 start failed");
 		return -1;
 	}
@@ -1366,6 +1373,11 @@ adsp_q6_tick(void)
 			continue;
 		}
 		bool signal = fill_period_pcm(pcm_buf, ADSP_PCM_PERIOD_FRAMES);
+#ifdef CEPHEUS	/* one speaker */
+		for (uint32_t i = 0; i < ADSP_PCM_PERIOD_FRAMES; i++) {
+			pcm_buf[2 * i] = pcm_buf[2 * i + 1] = (int16_t)((pcm_buf[2 * i] + pcm_buf[2 * i + 1]) / 2);
+		}
+#endif
 		uint64_t pa = ADSP_DMA_PA + (uint64_t)p * ADSP_DMA_PERIOD_ALLOC;
 		(void)pm_wr(pa, pcm_buf, ADSP_PCM_PERIOD_BYTES);
 		(void)q6_send_period_write(p);
