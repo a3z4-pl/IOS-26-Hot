@@ -70,6 +70,11 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   Longest frame 23-40 ms, 11-13 frames in the first 200 ms instead of 6-11 (A/B/A/B, same boot). The user confirms it is smoother.
   Still open: frames of 25-40 ms while two pages are visible and ~30 ms per frame in Control Center, both spent in backboardd (HotMetal2 encode).
   Also open: one measurement gave 30 fps on the interface as booted and 50-55 after restarting it; not explained.
+- **App Library and Control Center (`phone/turnip-wrapper/centrum.h`, live on the phone, in `mios25`, not booted yet)**: ideas from
+  danstronics/ios27-s9plus-exynos (`s9sb.m`, MIT), rewritten in C for 26.5.2. (1) Full-screen `MTMaterialLayer` backdrops are taken at scale 0.25: dragging between
+  page 2 and the App Library, frames over 25 ms went from 173/187 and 177/188 to 28/283 and 83/219; screenshots differ by 0.06/255 on average. (2) Control Center
+  keeps its status bar between openings and its window becomes key 1.2 s later: first changed frame after a fast pull 178, 172 -> 127, 122 ms (7 pulls each).
+  Continuous Control Center dragging (about 35 fps) and Spotlight (about 45 fps) did not change. Off switch: `/private/var/local/bez-centrum`.
 - **GPU at 675 MHz (`mios24`, started 2026-12-29 11:41)**: `sweetgpufreq=6`. This SM8150 is speed bin 0 (fuse 0x784130), and the OpenELA kernel used on it before
   allows 675 and 770 MHz at the same NOM_L1 level. Clock checked with the CP cycle counter against the 19.2 MHz counter: 585 before, 667-679 now. GPU time
   per frame on the home pages 13-16.6 -> about 8.5 ms. Control Center with glass stays at 30 fps: there the CPU is the limit (about 35 ms per frame).
