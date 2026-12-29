@@ -186,6 +186,14 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   Off, at once: `/private/var/local/bez-pamieci-ycbcr`, `/private/var/local/bez-szybkich-mipmap`. Remaining risk: a GPU write by another process can show up to 2 s late.
   Tried, not kept: Core Animation's non-compute variable blur (`_ca_debug_options+0xdf`): no gain. Sharp home screen behind the switcher: small gain, off
   by default (`przelacznik.h`, file `ostre-tlo`).
+- **Opening apps, second pass (live on the phone 2026-12-29 18:49, in `mios34` rebuilt 18:52, not booted yet)**. Measured: each opening still converted the new
+  full-screen snapshot three times, 18.5 ms of GPU each. Now once or twice, 11.1 ms each: planes unchanged since the last use are skipped from the second use on (the
+  checksum is taken before the conversion runs, so later writes show up at the next use), and 8-bit 4:2:0 planes use a shorter kernel (5 buffer reads and one division
+  a texel instead of 18 and 10; same bits, checked by the crate's own interpreter tests, 17 of 17). In one timeline each: frames of 25-60 ms waiting for the GPU
+  10 -> 0. Switcher frames over 25 ms 45 -> 35 (one run each). Total counts of long frames when opening apps did not change clearly (>45 ms 7-21 before, 9-11 after).
+  What is left: (1) one pause of 90-230 ms before the zoom, SpringBoard's main thread computing 100-170 ms on the big cores, flat profile (Objective-C runtime,
+  layout), the same finding as HakiOS on this phone; (2) about half of the 33 ms frames fall after the app is open with CPU and GPU idle (`slad-powody.py`).
+  Clocks are not it: cpu 7 measured at 2840 MHz from idle through touch and animation. Tracing (`slad-gest.sh`) stays on in that backboardd: restart the UI before measuring.
 - **Replay thread and early submission in the Metal bridge (`phone/metal2/bridge/NativeMetalObjects.rs`, live on the phone 2026-12-29, in `mios26`, not booted
   yet)**: backboardd's encoder calls are recorded and a thread of the bridge replays them into metal2vulkan and commits, at the caller's scheduling; idea from
   Project Relish (relish-gpu README, builds 340-389), code written here. A frame is also submitted in parts: a split between encoders after 6 passes and 5 ms.

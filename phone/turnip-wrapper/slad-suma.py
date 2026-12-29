@@ -18,3 +18,13 @@ for s,d,n,k,ti,dr in P:
     x=c[n+(' kafle' if ti=='true' else '')]; x[0]+=d/1e6; x[1]+=1; x[2]=max(x[2],d/1e6)
 print('razem %.0f ms z %.0f s'%(sum(x[0] for x in c.values()),S))
 for n,x in sorted(c.items(),key=lambda q:-q[1][0])[:22]: print('%7.0f ms %5d razy  śr. %6.2f  maks. %6.1f  %s'%(x[0],x[1],x[0]/x[1],x[2],n))
+if len(sys.argv)>3:	# trzeci argument: ILE najcięższych okien 25 ms rozpisać po kolei
+    P.sort(); W=[]
+    for i,p in enumerate(P): W.append((sum(q[1] for q in P[i:i+200] if q[0]<p[0]+25e6)/1e6,p[0]))
+    uz=[]
+    for w,s in sorted(W,reverse=True):
+        if any(abs(s-u)<40e6 for u in uz): continue
+        uz.append(s); print(f'\n== okno od {(s-K)/1e9:.3f} s: {w:.1f} ms')
+        for q in P:
+            if s<=q[0]<s+25e6 and q[1]>7e5: print(f'  {(q[0]-s)/1e6:5.1f} {q[1]/1e6:6.2f} ms rysowań {q[5]:3d} {q[2]} {"kafle" if q[4]=="true" else ""}')
+        if len(uz)>=int(sys.argv[3]): break
