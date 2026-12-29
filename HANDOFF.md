@@ -80,6 +80,7 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   SBControlCenterWindow the glass is replaced by a flat translucent fill and a thin border; the full-screen blur below stays. Dragging the main page, full
   glass / light: 35.9, 37.8, 36.6, 37.9 / 45.1, 44.1, 47.9 fps, CPU 36-37 / 28-29 ms per frame. Glass at 1/4 resolution or without the rim alone: 38 fps.
   Also without the blur below: 50, 51 fps, not used (icons show through). The four 67x67 backdrops cannot go: parts of the symbols vanish.
+  The fill is a layer of its own below the glass: set on the view's layer, its corner radius was gone minutes later while the fill stayed (square tiles).
   The letters in `/private/var/local/lekkie-szklo` pick the parts at the next opening, `-` = full glass. Earlier Control Center numbers in this file were
   taken with a drag that pages on to the media page (one tile), so do not compare them with these.
 - **Replay thread and early submission in the Metal bridge (`phone/metal2/bridge/NativeMetalObjects.rs`, live on the phone 2026-12-29, in `mios26`, not booted

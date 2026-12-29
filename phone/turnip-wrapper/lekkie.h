@@ -7,16 +7,23 @@ static char l_op[16] = "fh"; static int l_n[6];
 static int l_ma(char c) { for (int i = 0; i < 15 && l_op[i]; i++) if (l_op[i] == c) return 1; return 0; }
 static void l_ukryj(ob l, char c) { ((void (*)(ob, ob, int))c_msg)(l, s_hid, l_ma(c)); }
 static void l_skala(ob l) { static int byl; if (l_ma('s')) byl = 1; if (byl) ((void (*)(ob, ob, double))c_msg)(l, c_sel("setScale:"), l_ma('s') ? .25 : .5); }
-static void l_tlo(ob n, int wl)
+/* Tło kafelka to osobna warstwa pod szkłem: zaokrąglenie ustawione na warstwie widoku iOS kasuje przy późniejszym odświeżeniu (kwadratowe kafelki) */
+static void l_tlo(ob l, int wl)
 {
-	static ob kol, ram; static ob (*szary)(double, double); if (!szary) { *(void **)&szary = dlsym((void *)-2, "CGColorCreateGenericGray"); if (!szary) return; }
-	if (!n) return;
+	static ob kol, ram; static char klucz; static ob (*szary)(double, double), (*daj)(ob, const void *); static void (*przyp)(ob, const void *, ob, ul);
+	if (!szary) { *(void **)&daj = dlsym((void *)-2, "objc_getAssociatedObject"); *(void **)&przyp = dlsym((void *)-2, "objc_setAssociatedObject"); *(void **)&szary = dlsym((void *)-2, "CGColorCreateGenericGray"); if (!szary || !daj || !przyp) { szary = 0; return; } }
 	if (!kol) { kol = szary(1, .17); ram = szary(1, .3); }
-	prost r = ((prost (*)(ob, ob))c_msg)(n, s_bounds); double m = r.w < r.h ? r.w : r.h;
-	((void (*)(ob, ob, ob))c_msg)(n, c_sel("setBackgroundColor:"), wl ? kol : 0);
-	((void (*)(ob, ob, double))c_msg)(n, c_sel("setCornerRadius:"), wl ? (m < 70 ? m / 2 : 34) : 0);
-	((void (*)(ob, ob, ob))c_msg)(n, c_sel("setBorderColor:"), wl && l_ma('h') ? ram : 0);
-	((void (*)(ob, ob, double))c_msg)(n, c_sel("setBorderWidth:"), wl && l_ma('h') ? .67 : 0);
+	ob n = d_o(l, "superlayer"), t = daj(l, &klucz); if (!n || (!t && !wl)) return;
+	prost r = ((prost (*)(ob, ob))c_msg)(l, s_frame_g); double m = r.w < r.h ? r.w : r.h; if (m < 1) return;
+	ob tr = c_kl("CATransaction"); int nowa = !t; if (nowa) {
+		d_o(tr, "begin"); ((void (*)(ob, ob, int))c_msg)(tr, c_sel("setDisableActions:"), 1);
+		t = d_o(c_kl("CALayer"), "new"); przyp(l, &klucz, t, 1); c_rel(t);
+		((void (*)(ob, ob, ob))c_msg)(t, c_sel("setBackgroundColor:"), kol); ((void (*)(ob, ob, ob))c_msg)(t, c_sel("setBorderColor:"), ram);
+	}
+	if (d_o(t, "superlayer") != n) ((void (*)(ob, ob, ob, unsigned))c_msg)(n, c_sel("insertSublayer:atIndex:"), t, 0);
+	((void (*)(ob, ob, int))c_msg)(t, s_hid, !wl); ((void (*)(ob, ob, prost))c_msg)(t, s_frame, r);
+	((void (*)(ob, ob, double))c_msg)(t, c_sel("setCornerRadius:"), m < 70 ? m / 2 : 34); ((void (*)(ob, ob, double))c_msg)(t, c_sel("setBorderWidth:"), l_ma('h') ? .67 : 0);
+	if (nowa) d_o(tr, "commit");
 }
 static const char *l_nazwa(ob o) { static const char *(*f)(ob); if (!f) *(void **)&f = dlsym((void *)-2, "object_getClassName"); return f(o); }
 static void l_jedna(ob l)
@@ -25,7 +32,7 @@ static void l_jedna(ob l)
 	if (!strcmp(k, "CABackdropLayer")) {
 		ob del = d_o(l, "delegate");
 		if (!del) { l_n[1]++; l_ukryj(l, 'm'); }
-		else if (strstr(l_nazwa(del), "UISDFBackdropView")) { l_n[0]++; ((void (*)(ob, ob, int))c_msg)(l, s_hid, l_ma('g') || l_ma('f')); l_tlo(d_o(l, "superlayer"), l_ma('f')); l_skala(l); }
+		else if (strstr(l_nazwa(del), "UISDFBackdropView")) { l_n[0]++; ((void (*)(ob, ob, int))c_msg)(l, s_hid, l_ma('g') || l_ma('f')); l_tlo(l, l_ma('f')); l_skala(l); }
 	} else if (!strcmp(k, "CASDFLayer")) {
 		ob e = d_o(l, "effect"); const char *n = e ? l_nazwa(e) : "";
 		if (strstr(n, "Highlight")) { l_n[2]++; l_ukryj(l, 'h'); } else if (strstr(n, "Output")) { l_n[3]++; l_ukryj(l, 'o'); }

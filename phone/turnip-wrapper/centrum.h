@@ -8,7 +8,7 @@
 typedef struct { double x, y, w, h; } prost; typedef struct { double a, b, c, d, tx, ty; } przek;
 typedef void *ob; static ob (*c_kl)(const char *), (*c_sel)(const char *), (*c_ret)(ob), (*c_met)(ob, ob); static void (*c_rel)(ob); static ob c_msg; static ob (*c_imp)(ob), (*c_ust)(ob, ob); static char *(*c_typ)(ob); static signed char (*c_dod)(ob, ob, ob, const char *);
 static void (*c_po)(u64, ob, void *, void (*)(void *)); static u64 (*c_czas)(u64, long long); static ob c_gl; static int (*c_watek)(void);
-static ob s_bounds, s_super, s_trans, s_frame, s_alpha, s_hid, s_ishid, s_key;
+static ob s_bounds, s_super, s_trans, s_frame, s_alpha, s_hid, s_ishid, s_key, s_frame_g;
 static ob k_pas, k_wew; static int c_poz, c_wpas; static long c_kier = 1; static unsigned c_n[6];
 static int bez(char l)
 {
@@ -69,7 +69,7 @@ __attribute__((constructor)) static void centrum_start(void)
 #define D(z, n) *(void **)&z = dlsym(g, n); if (!z) { c_log("brak " n); return; }
 	D(c_kl, "objc_getClass") D(c_sel, "sel_registerName") D(c_ret, "objc_retain") D(c_rel, "objc_release") D(c_met, "class_getInstanceMethod") D(c_msg, "objc_msgSend") D(c_imp, "method_getImplementation") D(c_ust, "method_setImplementation")
 	D(c_typ, "method_getTypeEncoding") D(c_dod, "class_addMethod") D(c_po, "dispatch_after_f") D(c_czas, "dispatch_time") D(c_gl, "_dispatch_main_q") D(c_watek, "pthread_main_np")
-	s_bounds = c_sel("bounds"); s_super = c_sel("superview"); s_trans = c_sel("setTransform:"); s_frame = c_sel("setFrame:"); s_alpha = c_sel("setAlpha:"); s_hid = c_sel("setHidden:"); s_ishid = c_sel("isHidden"); s_key = c_sel("isKeyWindow");
+	s_bounds = c_sel("bounds"); s_super = c_sel("superview"); s_trans = c_sel("setTransform:"); s_frame = c_sel("setFrame:"); s_alpha = c_sel("setAlpha:"); s_hid = c_sel("setHidden:"); s_ishid = c_sel("isHidden"); s_key = c_sel("isKeyWindow"); s_frame_g = c_sel("frame");
 	if (!c_kl("SBControlCenterWindow")) { c_log("brak okna Centrum"); return; }
 	podepnij("MTMaterialLayer", "setScale:", (ob)n_ska, &o_ska);
 	podepnij("CCUIStatusBar", "initWithFrame:screen:", (ob)n_pas, &o_pas);
