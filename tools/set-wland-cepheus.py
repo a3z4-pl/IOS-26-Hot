@@ -25,6 +25,10 @@ def cmp_i(rn, imm, sf):         # cmp rn, #imm
     return 0x7100001f | sf << 31 | imm << 10 | rn << 5
 
 
+def sub_i(rd, rn, imm):         # sub wRd, wRn, #imm
+    return 0x51000000 | imm << 10 | rn << 5 | rd
+
+
 def lsr_x(rd, rn, n):
     return 0xd340fc00 | n << 16 | rn << 5 | rd
 
@@ -59,6 +63,9 @@ PATCH = [
     (0xbc7c, movz(9, 0x20), movz(9, 0x30)),
     (0xbcf8, movz(13, 0x20), movz(13, 0x30)),
     (0xc128, 0x7140077f, 0x71400b7f),           # cmp w27, #0x1, lsl #12 -> #0x2, lsl #12
+    # radio.c, beacon -> bss: rssi = snr - 95. At -80 dBm and below iOS leaves a known network alone; report 10 dB more, so
+    # that it joins on a weak signal too (the bars and wland's own log then read 10 dB high)
+    (0x11dbc, sub_i(8, 8, 95), sub_i(8, 8, 85)),
 ] + [x for pc in (0xc098, 0xc0ec, 0xc19c) for x in (
     (pc, adrp(22, pc, TMP), adrp(22, pc, OEM_CACHE)),
     (pc + 4, add_x(22, 22, TMP & 0xfff), add_x(22, 22, OEM_CACHE & 0xfff)))]
