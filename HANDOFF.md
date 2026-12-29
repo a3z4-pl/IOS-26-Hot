@@ -94,6 +94,11 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   On the phone (`mios29-828`): "on, three buffers", and the user reports the tearing gone. Dragging home pages 59.9 fps, search 46, Control
   Center 53 (one 4.6 s run each, 828x1792, so not only this change). 828x1792 is the default of the local build from now on.
   Off: boot-args `cepflip=0`, `cepvsync=0` (timer only). Tools that read the panel's memory must ask 0x0ae05014 where it is.
+- **`live-glass` has to exist before SpringBoard starts (2026-12-29).** Observed: with the file made a minute after the boot (as the local build did),
+  Notification Center's sheet has no refraction at its edge for as long as SpringBoard lives; restarting backboardd with the file there brings it
+  back, taking the file away for the restart breaks it again. Cause, from `inject_sysfix.c`: a CABackdropLayer made while glass is off gets
+  setEnabled:NO for good. From `mios30` (not booted yet) the local boot helper makes the file at once, and late again after a boot that did not
+  last 90 s. Pulling the sheet with refraction: about 53 fps.
 - **Light App Library and an optional 828x1792 screen (2026-12-29; library live on the phone, both in images not booted yet: `mios28`, `mios28-828`).**
   Observed: dragging the App Library with its glass 36-39 fps (75-112 of ~190 frames over 25 ms), with `lekkie.h`'s flat tiles ~54 fps
   (1-2 over 25 ms); backboardd's thread 21 -> 14 ms a frame. The category tiles and the search field get a translucent fill with a thin rim, the
