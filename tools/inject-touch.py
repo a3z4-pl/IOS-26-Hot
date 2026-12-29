@@ -28,6 +28,8 @@ CALM = (       # the same for cepheus_calm.c
     ('__ZN26SweetAcceleratorUserClient8v2MethodEjPKvjPvPj', '_sweet_cpufreq_boost', '_cepheus_calm_submit', 1),
     ('__ZN29IOMobileFramebufferUserClient14externalMethodEjP25IOExternalMethodArgumentsP24IOExternalMethodDispatchP8OSObjectPv',
      '_sweet_cpufreq_note_swap', '_cepheus_calm_swap', 1),
+    ('_sweet_rpmh_write', '_rh_send_cmds', '_cepheus_rpmh_send', 1),      # cepheus_rpmh.c
+    ('_sweet_rpmh_vreg_enable', '_rh_send_cmds', '_cepheus_rpmh_send', 1),
 )
 NOP = 0xd503201f
 
@@ -105,6 +107,9 @@ def main():
     use = open(os.path.join(HERE, 'cepheus_use.c')).read()
     # and less power while nothing moves (cepheus_calm.c, needs the flip's declarations)
     calm = open(os.path.join(HERE, 'cepheus_calm.c')).read() if flip else 'static void cepheus_calm_init(void) {}\n'
+    # and memory-bus and rail votes that do not give up on a finished one (cepheus_rpmh.c)
+    if flip:
+        calm += open(os.path.join(HERE, 'cepheus_rpmh.c')).read()
     source = head + pool + flip + battery + use + calm + entry_line + tail
     K, D = MachO(open(kernel, 'rb').read()), compile_driver(source)
     ksym = {}

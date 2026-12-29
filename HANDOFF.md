@@ -5,6 +5,14 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 01:10, why the phone got slow after a while: the memory bus stayed at its idle vote (fix built, NOT started yet).** Observed on mios39: at 2062 s `SWEET RPMH: timeout; TCS quarantined`, then
+  `cepheus calm: low, bus 60` and `off`. Copying one frame to the panel took 2.2-2.5 ms in every busy window before that second and 8-9 ms in every one after it; `membw` reads 6.8-7.5 GB/s (18+ normally), the
+  app switcher runs 37-39 fps instead of 50-52. Restarting the interface does not help, only a reboot does. The vote itself had worked: `rh_send_cmds` never sees the interrupt bit (it masks it; irq=0 also in
+  every good vote) and so needs to catch the TCS busy; one that finishes before the first look is called a timeout, and the quarantine then refuses the vote back up. `tools/cepheus_rpmh.c` replaces the
+  routine for both callers (issued + complete + idle held for 200 us counts; a real timeout still quarantines). Tested on the PC against a simulated controller only. Kernel `kernel-0151-cepheus-szyna`,
+  image `mios40t`. After the start look for `cepheus rpmh: vote ... was over before the first look`.
+  Also found: four `oslog` viewers left over from debugging over SSH took ~20 % of a core, `diagnosticd` as much; `lskdd` is started again about every second (not looked into).
+
 - **2026-12-30 00:45, Maps draws its map (live on the phone, `libhotmost`).** Observed: VectorKit renders into a 4x multisampled memoryless texture (828x1792, format 81, store action 2) and names the
   drawable as `resolveTexture`; `renderCommandEncoderWithDescriptor:` never read that property, so every draw was made and the picture thrown away (12 passes, 2552 draws, map area exactly 0,0,0).
   New `nmb_next_pass_resolve(slot, texture, level, slice, plane)` hands colour, depth and stencil targets to the runtime, which already resolves. The frontend source calls it; the prebuilt HotMetal2 gets it
