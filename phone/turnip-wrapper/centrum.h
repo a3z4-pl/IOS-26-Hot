@@ -63,6 +63,7 @@ static ob (*o_poc)(ob, ob, int, int); static ob n_poc(ob s, ob c, int a, int i) 
 static void (*o_okno)(ob, ob);
 static void okno_potem(void *w) { if (!((signed char (*)(ob, ob))c_msg)(w, s_ishid) && !((signed char (*)(ob, ob))c_msg)(w, s_key)) o_okno(w, c_sel("makeKeyAndVisible")); c_rel(w); }
 static void n_okno(ob w, ob c) { c_n[5]++; if (bez('k')) { o_okno(w, c); return; } ((void (*)(ob, ob, int))c_msg)(w, s_hid, 0); c_po(c_czas(0, 1200000000ll), c_gl, c_ret(w), okno_potem); }
+#include "glosnosc.h"
 __attribute__((constructor)) static void centrum_start(void)
 {
 	if (strcmp(getprogname(), "SpringBoard")) return;
@@ -82,5 +83,6 @@ __attribute__((constructor)) static void centrum_start(void)
 	podepnij("UIKit.UISDFView", "layoutSubviews", (ob)n_ukl2, &o_ukl2);
 	podepnij("SBHLibraryCategoryPodIconListView", "layoutSubviews", (ob)n_kat, &o_kat);
 	podepnij("SBHSearchTextField", "layoutSubviews", (ob)n_pole, &o_pole);
+	podepnij("SBElasticValueViewController", "centerForState:sliderSize:bounds:", (ob)n_srodek, &o_srodek);
 	c_log("start");
 }

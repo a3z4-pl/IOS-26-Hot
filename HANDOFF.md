@@ -99,6 +99,11 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   back, taking the file away for the restart breaks it again. Cause, from `inject_sysfix.c`: a CABackdropLayer made while glass is off gets
   setEnabled:NO for good. From `mios30` (not booted yet) the local boot helper makes the file at once, and late again after a boot that did not
   last 90 s. Pulling the sheet with refraction: about 53 fps.
+- **Volume bar on the right, and a frame hand-over thread that did not pay off (2026-12-29; library live on the phone, in image `mios30`, not booted yet).**
+  - `glosnosc.h`: the Mi 9 has its volume keys on the right. `-[SBElasticValueViewController centerForState:sliderSize:bounds:]` computes the bar's centre from the left edge; in portrait (axis 2) its x is mirrored. Checked by calling `increaseVolume` from SpringBoard and taking a screenshot; the physical keys were not tried. Off: `/private/var/local/glosnosc-lewa`.
+  - `oddawanie.h`: `finish_update` waits in `waitUntilScheduled` before `SwapEnd`; a separate thread now can do both. Two alternating rounds, frames over 25 ms: Control Center 2 and 3 (of ~205) with it, 5 and 3 (of ~198) without; search 21 and 21 (of ~145) with it, 20 and 23 (of 142) without. No useful gain, so it is OFF unless `/private/var/local/oddawanie` exists before backboardd starts.
+  - The thread exposed a crash in our own copy-skip check (`zbedna`): iOS unmaps a no-copy texture's memory while the replay thread may still hash it. The wrapper now reads imported memory through its own `vm_remap` view. The crash was only seen with the hand-over thread; the fix is always on.
+  - Search loses its frames in short bursts where backboardd needs ~60 ms of CPU per frame instead of ~30. What runs in those bursts is not known yet.
 - **Light App Library and an optional 828x1792 screen (2026-12-29; library live on the phone, both in images not booted yet: `mios28`, `mios28-828`).**
   Observed: dragging the App Library with its glass 36-39 fps (75-112 of ~190 frames over 25 ms), with `lekkie.h`'s flat tiles ~54 fps
   (1-2 over 25 ms); backboardd's thread 21 -> 14 ms a frame. The category tiles and the search field get a translucent fill with a thin rim, the

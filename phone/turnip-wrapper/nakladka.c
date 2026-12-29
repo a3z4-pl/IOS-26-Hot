@@ -95,17 +95,27 @@ static PFN_vkBindBufferMemory r_bbm; static PFN_vkBindBufferMemory2 r_bbm2; stat
 static PFN_vkCmdPipelineBarrier r_pb; static PFN_vkCmdPipelineBarrier2 r_pb2; static PFN_vkCmdCopyBufferToImage r_cbi; static PFN_vkCmdCopyBufferToImage2 r_cbi2;
 static PFN_vkCmdCopyImage r_cii; static PFN_vkCmdCopyImage2 r_cii2; static PFN_vkCmdBlitImage r_bl; static PFN_vkCmdBlitImage2 r_bl2; static PFN_vkCmdClearColorImage r_cc;
 
+/* Pamięć iOS podpięta do grafiki: iOS może ją zwolnić, zanim wątek mostu policzy skrót, więc skrót czyta własny widok tych samych stron (PAM: b = długość widoku). */
+extern int vm_remap(unsigned, u64 *, u64, u64, int, unsigned, u64, int, int *, int *, int), vm_deallocate(unsigned, ul, ul); extern unsigned mach_task_self_;
+static void pam(u64 m, u64 a) { os_unfair_lock_lock(&z_m); wpis *e = szukaj(PAM, m); int widok = e && e->b; os_unfair_lock_unlock(&z_m); if (widok) return; if (a) wstaw((wpis){ .k = m, .rodz = PAM, .a = a }); else usun(PAM, m); }
 static VkResult VKAPI_CALL m_am(VkDevice d, const VkMemoryAllocateInfo *i, const VkAllocationCallbacks *a, VkDeviceMemory *m)
 {
 	VkResult r = r_am(d, i, a, m); if (r) return r;
-	for (const VkBaseInStructure *p = i->pNext; p; p = p->pNext) if (p->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT) wstaw((wpis){ .k = (u64)*m, .rodz = PAM, .a = (u64)((const VkImportMemoryHostPointerInfoEXT *)p)->pHostPointer });
+	for (const VkBaseInStructure *p = i->pNext; p; p = p->pNext) if (p->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT) {
+		u64 z = (u64)((const VkImportMemoryHostPointerInfoEXT *)p)->pHostPointer, n = (i->allocationSize + 16383) & ~16383ull, w = 0; int c, x;
+		if (!(z & 16383) && !vm_remap(mach_task_self_, &w, n, 0, 1 /* gdziekolwiek */, mach_task_self_, z, 0, &c, &x, 2 /* nie dziedziczyć */)) wstaw((wpis){ .k = (u64)*m, .rodz = PAM, .a = w, .b = n });
+	}
 	return r;
 }
-static void VKAPI_CALL m_fm(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks *a) { usun(PAM, (u64)m); r_fm(d, m, a); }
-static VkResult VKAPI_CALL m_mm(VkDevice d, VkDeviceMemory m, VkDeviceSize o, VkDeviceSize s, VkMemoryMapFlags f, void **p) { VkResult r = r_mm(d, m, o, s, f, p); if (!r) wstaw((wpis){ .k = (u64)m, .rodz = PAM, .a = (u64)*p - o }); return r; }
-static VkResult VKAPI_CALL m_mm2(VkDevice d, const VkMemoryMapInfoKHR *i, void **p) { VkResult r = r_mm2(d, i, p); if (!r) wstaw((wpis){ .k = (u64)i->memory, .rodz = PAM, .a = (u64)*p - i->offset }); return r; }
-static void VKAPI_CALL m_um(VkDevice d, VkDeviceMemory m) { usun(PAM, (u64)m); r_um(d, m); }
-static VkResult VKAPI_CALL m_um2(VkDevice d, const VkMemoryUnmapInfoKHR *i) { usun(PAM, (u64)i->memory); return r_um2(d, i); }
+static void VKAPI_CALL m_fm(VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks *a)
+{
+	os_unfair_lock_lock(&z_m); wpis *e = szukaj(PAM, (u64)m); u64 w = e ? e->a : 0, n = e ? e->b : 0; os_unfair_lock_unlock(&z_m);
+	usun(PAM, (u64)m); if (n) vm_deallocate(mach_task_self_, w, n); r_fm(d, m, a);
+}
+static VkResult VKAPI_CALL m_mm(VkDevice d, VkDeviceMemory m, VkDeviceSize o, VkDeviceSize s, VkMemoryMapFlags f, void **p) { VkResult r = r_mm(d, m, o, s, f, p); if (!r) pam((u64)m, (u64)*p - o); return r; }
+static VkResult VKAPI_CALL m_mm2(VkDevice d, const VkMemoryMapInfoKHR *i, void **p) { VkResult r = r_mm2(d, i, p); if (!r) pam((u64)i->memory, (u64)*p - i->offset); return r; }
+static void VKAPI_CALL m_um(VkDevice d, VkDeviceMemory m) { pam((u64)m, 0); r_um(d, m); }
+static VkResult VKAPI_CALL m_um2(VkDevice d, const VkMemoryUnmapInfoKHR *i) { pam((u64)i->memory, 0); return r_um2(d, i); }
 static VkResult VKAPI_CALL m_bbm(VkDevice d, VkBuffer b, VkDeviceMemory m, VkDeviceSize o) { wstaw((wpis){ .k = (u64)b, .rodz = BUF, .a = (u64)m, .b = o }); return r_bbm(d, b, m, o); }
 static VkResult VKAPI_CALL m_bbm2(VkDevice d, uint32_t n, const VkBindBufferMemoryInfo *i) { for (unsigned k = 0; k < n; k++) wstaw((wpis){ .k = (u64)i[k].buffer, .rodz = BUF, .a = (u64)i[k].memory, .b = i[k].memoryOffset }); return r_bbm2(d, n, i); }
 static void VKAPI_CALL m_db(VkDevice d, VkBuffer b, const VkAllocationCallbacks *a) { usun(BUF, (u64)b); r_db(d, b, a); }
@@ -145,6 +155,7 @@ static void VKAPI_CALL m_cib2(VkCommandBuffer c, const VkCopyImageToBufferInfo2 
 #include "profil.h"
 #include "strony.h"
 #include "centrum.h"
+#include "oddawanie.h"
 /*
  * Wątek rysujący backboardd na najszybszy rdzeń (7: 2841 MHz, pozostałe szybkie 2419). Wymaga startu z enable_skstb i jądra, które
  * wpuszcza do kern.sched_thread_bind_cpu zwykłych użytkowników; bez tego nic nie zmienia. Włącznik (domyślnie nie): /private/var/local/rdzen
