@@ -1,0 +1,35 @@
+/* Wpina nowy most w stary HotMetal2: każda funkcja nmb_* starego pliku skacze przez tablicę w jego wolnym końcu __DATA (SLOTY), a ten konstruktor ją wypełnia. */
+typedef unsigned long ul; typedef unsigned long long u64;
+extern unsigned _dyld_image_count(void); extern const void *_dyld_get_image_header(unsigned); extern const char *_dyld_get_image_name(unsigned); extern ul strlen(const char *); extern int strcmp(const char *, const char *);
+#ifdef RELISH
+extern const char *getprogname(void); extern int access(const char *, int), unlink(const char *), open(const char *, int, ...), close(int); extern long write(int, const void *, ul); extern void *dlopen(const char *, int), *dlsym(void *, const char *); extern char *dlerror(void);
+#endif
+@DEKL@
+static void *const f[] = { @LISTA@ };
+#ifdef PGO	/* wersja nagrywająca: plik pgo-zapisz każe zapisać dotychczasowe liczniki */
+extern int __llvm_profile_write_file(void), access(const char *, int), unlink(const char *), usleep(unsigned), pthread_create(void **, const void *, void *(*)(void *), void *); extern const char *getprogname(void);
+static void *zapis(void *u) { (void)u; for (;; usleep(200000)) if (!access("/private/var/local/pgo-zapisz", 0)) { unlink("/private/var/local/pgo-zapisz"); __llvm_profile_write_file(); } }
+__attribute__((constructor)) static void pgo(void) { void *w; if (!strcmp(getprogname(), "backboardd")) pthread_create(&w, 0, zapis, 0); }
+#endif
+__attribute__((constructor)) static void wepnij(void)
+{
+	for (unsigned i = _dyld_image_count(); i-- > 0;) {
+		const char *n = _dyld_get_image_name(i); ul l = n ? strlen(n) : 0;
+		if (l < 10 || strcmp(n + l - 10, "/HotMetal2")) continue;
+		void **s = (void **)((char *)_dyld_get_image_header(i) + SLOTY);
+		void *const *t = f;
+#ifdef RELISH	/* próba drugiego sterownika: plik relish-raz-PROCES = tylko najbliższe uruchomienie (kasowany od razu, więc po awarii wraca zwykły), relish-PROCES = zawsze */
+		char p[200] = "/private/var/local/relish-raz-"; const char *g = getprogname(); ul a = strlen(p), b = strlen(g);
+		if (a + b < sizeof p) {
+			for (ul k = 0; k <= b; k++) p[a + k] = g[k];
+			int raz = !access(p, 0) && !unlink(p); char q[200] = "/private/var/local/relish-"; a = strlen(q); for (ul k = 0; k <= b; k++) q[a + k] = g[k];
+			if (raz || !access(q, 0)) {
+				void *h = dlopen("/System/Library/Extensions/HotMetal2.bundle/librelish_most.dylib", 2), *z = h ? dlsym(h, "relish_tablica") : 0;
+				if (z) t = z; else { const char *e = dlerror(); int d = open("/private/var/local/relish-blad.txt", 0x201, 0644); if (d >= 0) { write(d, e ? e : "?", e ? strlen(e) : 1); close(d); } }
+			}
+		}
+#endif
+		for (ul k = 0; k < sizeof(f) / sizeof(*f); k++) s[k] = t[k];
+		return;
+	}
+}

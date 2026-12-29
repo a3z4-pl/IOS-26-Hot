@@ -1,0 +1,239 @@
+diff --git a/metal/Cargo.toml b/metal/Cargo.toml
+index 8bd272e..1f38288 100644
+--- a/metal/Cargo.toml
++++ b/metal/Cargo.toml
+@@ -12,9 +12,9 @@ publish = false
+ crate-type = ["staticlib", "rlib"]
+ 
+ [dependencies]
+-metal2vulkan = { path = "../../../metal-work/metal2vulkan/crates/metal2vulkan" }
++metal2vulkan = { path = "../../metal2vulkan/crates/metal2vulkan" }
+ # the ARMv8 SHA-256 instructions for metal2vulkan's library and pipeline keys (as UniXNU's bridge build)
+-sha2 = { version = "0.10", features = ["asm"] }
++sha2 = "0.10"
+ 
+ [profile.release]
+ panic = "unwind"
+diff --git a/metal/src/lib.rs b/metal/src/lib.rs
+index 1e1ef4a..e2bad53 100644
+--- a/metal/src/lib.rs
++++ b/metal/src/lib.rs
+@@ -47,7 +47,7 @@ pub type Result<T> = std::result::Result<T, Error>;
+ /// The device profile metal2vulkan compiles for, until the Adreno 640 has its own: the Vulkan 1.2 floor.
+ /// `RELISH_METAL_PROFILE=path.json` replaces it at run time.
+ const DEFAULT_PROFILE: &str =
+-    include_str!("../../../../metal-work/metal2vulkan/crates/metal2vulkan-validation/profiles/vk12-floor.json");
++    include_str!("../../../metal2vulkan/crates/metal2vulkan-validation/profiles/vk12-floor.json");
+ 
+ /// What the a6xx has beyond the profile (the Vulkan 1.2 floor lists no depth/stencil attachment formats). Until the
+ /// Adreno 640 has a profile of its own, the formats this layer maps for depth and stencil are added as freedreno
+@@ -1274,13 +1274,20 @@ pub struct YCbCr {
+     pub full_range: bool,
+     /// 0 BT.601, 1 BT.709, 2 BT.2020
+     pub matrix: u32,
++    /// RGB10A8_2P_XR10 (550; Some(true): its sRGB twin 551) instead of YCbCr: `luma` is the plane of 10-bit colour words
++    /// (blue lowest, a code c is (c - 384) / 510), `chroma` the plane of alpha bytes; shown as RGBA16Float
++    pub xr: Option<bool>,
+     done: Cell<Option<u32>>,
+ }
+ 
+ impl YCbCr {
+     #[allow(clippy::too_many_arguments)]
+     pub fn new(buffer: Buffer, luma: (u64, u32), chroma: (u64, u32), wide: bool, half: (bool, bool), full_range: bool, matrix: u32) -> YCbCr {
+-        YCbCr { buffer, luma, chroma, wide, half, full_range, matrix, done: Cell::new(None) }
++        YCbCr { buffer, luma, chroma, wide, half, full_range, matrix, xr: None, done: Cell::new(None) }
++    }
++    /// The two planes of an RGB10A8_2P_XR10 surface (Core Animation's icons)
++    pub fn new_xr(buffer: Buffer, color: (u64, u32), alpha: (u64, u32), srgb: bool) -> YCbCr {
++        YCbCr { xr: Some(srgb), ..YCbCr::new(buffer, color, alpha, false, (false, false), true, 0) }
+     }
+     fn fits(&self, w: u32, h: u32) -> bool {
+         let bytes = if self.wide { 2u64 } else { 1 };
+@@ -1288,6 +1295,9 @@ impl YCbCr {
+         let plane = |(offset, row): (u64, u32), width: u64, rows: u64| {
+             row as u64 >= width && offset.checked_add(row as u64 * (rows - 1) + width).is_some_and(|e| e <= self.buffer.length())
+         };
++        if self.xr.is_some() {
++            return w > 0 && h > 0 && self.luma.0 % 4 == 0 && plane(self.luma, w as u64 * 4, h as u64) && plane(self.chroma, w as u64, h as u64);
++        }
+         w > 0 && h > 0 && plane(self.luma, w as u64 * bytes, h as u64) && plane(self.chroma, cw * 2 * bytes, ch)
+     }
+     fn planes(&self) -> (&[u8], &[u8]) {
+@@ -1296,6 +1306,70 @@ impl YCbCr {
+     }
+ }
+ 
++/// f32 to the bits of an f16 (the values here are 0 or 2^-14 < |v| < 4: no subnormals, no infinities)
++fn half_bits(v: f32) -> u16 {
++    let b = v.to_bits();
++    let sign = ((b >> 16) & 0x8000) as u16;
++    let e = ((b >> 23) & 0xff) as i32 - 112;
++    if e <= 0 {
++        return sign;
++    }
++    // (rounding up may carry into the exponent, which is the next value)
++    sign | ((((e as u32) << 10) | ((b >> 13) & 0x3ff)) + ((b >> 12) & 1)) as u16
++}
++
++/// The halves of the 1024 colour codes (linear light for the sRGB twin, mirrored below zero) and of the 256 alphas
++fn xr10_tables(srgb: bool) -> &'static ([u16; 1024], [u16; 256]) {
++    static TABLES: [std::sync::OnceLock<([u16; 1024], [u16; 256])>; 2] = [const { std::sync::OnceLock::new() }; 2];
++    TABLES[srgb as usize].get_or_init(|| {
++        let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
++        (
++            std::array::from_fn(|c| {
++                let v = (c as f32 - 384.0) / 510.0;
++                half_bits(if srgb { linear(v.abs()).copysign(v) } else { v })
++            }),
++            std::array::from_fn(|a| half_bits(a as f32 / 255.0)),
++        )
++    })
++}
++
++/// The two planes of RGB10A8_2P_XR10 to RGBA16Float, `w` x `h`
++pub fn xr10_to_rgba16f(color: &[u8], color_row: usize, alpha: &[u8], alpha_row: usize, w: usize, h: usize, srgb: bool) -> Vec<u8> {
++    let (codes, alphas) = xr10_tables(srgb);
++    let mut out = vec![0u8; w * h * 8];
++    for (y, line) in out.chunks_exact_mut(w * 8).enumerate() {
++        let words = color[y * color_row..][..w * 4].chunks_exact(4);
++        for ((px, c), &a) in line.chunks_exact_mut(8).zip(words).zip(&alpha[y * alpha_row..][..w]) {
++            let c = u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as usize;
++            let v = codes[c >> 20 & 1023] as u64 | (codes[c >> 10 & 1023] as u64) << 16 | (codes[c & 1023] as u64) << 32 | (alphas[a as usize] as u64) << 48;
++            px.copy_from_slice(&v.to_le_bytes());
++        }
++    }
++    out
++}
++
++/// A number that changes with the rows of a plane (four lanes over 8-byte words; never 0)
++fn rows_sum(plane: &[u8], row: usize, width: usize, rows: usize) -> u32 {
++    let mut lanes = [0x9e37_79b9_7f4a_7c15u64, 0xc2b2_ae3d_27d4_eb4f, 0x1656_67b1_9e37_79f9, 0x27d4_eb2f_1656_67c5];
++    let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x9fb2_1c65_1e98_df25).rotate_left(29);
++    for y in 0..rows {
++        let line = &plane[y * row..][..width];
++        let mut blocks = line.chunks_exact(32);
++        for b in &mut blocks {
++            for (l, c) in lanes.iter_mut().zip(b.chunks_exact(8)) {
++                *l = mix(*l, u64::from_le_bytes(c.try_into().unwrap()));
++            }
++        }
++        for c in blocks.remainder().chunks(8) {
++            let mut v = [0u8; 8];
++            v[..c.len()].copy_from_slice(c);
++            lanes[0] = mix(lanes[0], u64::from_le_bytes(v));
++        }
++    }
++    let h = lanes.into_iter().fold(0, mix);
++    (h ^ h >> 32) as u32 | 1
++}
++
+ /// Black's luma, and the factors in 1/65536ths: luma's; red's of Cr; green's of Cb and Cr (taken away); blue's of Cb.
+ fn ycbcr_factors(full_range: bool, matrix: u32) -> [i32; 6] {
+     let (kr, kb) = match matrix {
+@@ -1536,6 +1610,23 @@ impl Texture {
+     /// The picture of a YCbCr surface brought up to date, before GPU work that samples it (nothing for other textures)
+     pub fn ycbcr_refresh(&self) {
+         let Some(s) = &self.0.ycbcr else { return };
++        if let Some(srgb) = s.xr {
++            let (w, h) = (self.0.desc.width, self.0.desc.height);
++            let (c, a) = (s.luma.1 as usize, s.chroma.1 as usize);
++            for ((at, row), n) in [(s.luma, h), (s.chroma, h)] {
++                cpu_cache_flush(unsafe { s.buffer.contents().add(at as usize) }, (row as u64 * n as u64).min(s.buffer.length() - at));
++            }
++            let (color, alpha) = s.planes();
++            let (wu, hu) = (w as usize, h as usize);
++            let sum = rows_sum(color, c, wu * 4, hu).rotate_left(7) ^ rows_sum(alpha, a, wu, hu);
++            if s.done.get() == Some(sum) {
++                return;
++            }
++            let texels = xr10_to_rgba16f(color, c, alpha, a, wu, hu, srgb);
++            let _ = self.replace_region(Region { origin: [0; 3], size: [w, h, 1] }, 0, 0, &texels, w * 8, w * h * 8);
++            s.done.set(Some(sum));
++            return;
++        }
+         let seed = s.buffer.surface_seed();
+         if s.done.get().is_some() && s.done.get() == seed {
+             return;
+@@ -3399,3 +3490,39 @@ pub(crate) mod m2v_cache {
+         Ok(p)
+     }
+ }
++
++#[cfg(test)]
++mod xr10_tests {
++    use super::*;
++    fn value(h: u16) -> f64 {
++        let v = (1.0 + (h & 1023) as f64 / 1024.0) * 2f64.powi((h >> 10 & 31) as i32 - 15);
++        if h & 0x7fff == 0 { 0.0 } else if h >> 15 == 1 { -v } else { v }
++    }
++    #[test]
++    fn codes_and_planes() {
++        let (codes, alphas) = xr10_tables(false);
++        for c in 0..1024 {
++            assert!((value(codes[c]) - (c as f64 - 384.0) / 510.0).abs() < 6e-4, "{c}");
++        }
++        assert_eq!((codes[384], codes[894], alphas[0], alphas[255]), (0, 0x3c00, 0, 0x3c00));
++        let s = xr10_tables(true).0;
++        assert_eq!((s[384], s[894]), (0, 0x3c00));
++        // 2x2 with padded rows: red, green / blue, clear white
++        let w = |r: u32, g: u32, b: u32| (r << 20 | g << 10 | b).to_le_bytes();
++        let mut color = [0u8; 24];
++        color[..4].copy_from_slice(&w(894, 384, 384));
++        color[4..8].copy_from_slice(&w(384, 894, 384));
++        color[12..16].copy_from_slice(&w(384, 384, 894));
++        color[16..20].copy_from_slice(&w(894, 894, 894));
++        let alpha = [255, 255, 9, 255, 0, 9];
++        let out: Vec<u16> = xr10_to_rgba16f(&color, 12, &alpha, 3, 2, 2, false).chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
++        let o = 0x3c00;
++        assert_eq!(out, [o, 0, 0, o, 0, o, 0, o, 0, 0, o, o, o, o, o, 0]);
++        // the padding does not count, every texel does
++        let sum = rows_sum(&color, 12, 8, 2);
++        color[8] ^= 1;
++        assert_eq!(rows_sum(&color, 12, 8, 2), sum);
++        color[19] ^= 1;
++        assert_ne!(rows_sum(&color, 12, 8, 2), sum);
++    }
++}
+diff --git a/metal/src/nmb.rs b/metal/src/nmb.rs
+index 66293e8..098b825 100644
+--- a/metal/src/nmb.rs
++++ b/metal/src/nmb.rs
+@@ -1947,7 +1947,7 @@ pub unsafe extern "C" fn nmb_function_type(f: *const NmbFunction) -> u64 {
+         Some(FunctionStage::Fragment) => 2,
+         Some(FunctionStage::Kernel) => 3,
+         Some(FunctionStage::Visible) => 5,
+-        Some(FunctionStage::Extern) => 4,
++//brak w tej wersji metal2vulkan:         Some(FunctionStage::Extern) => 4,
+         Some(FunctionStage::Mesh) => 7,
+         Some(FunctionStage::Object) => 8,
+         _ => 0,
+@@ -6749,6 +6749,16 @@ pub unsafe extern "C" fn nmb_texture_new_on_surface(
+         let raw_desc = unsafe { obj(desc, "descriptor") }?;
+         let mut desc = texture_desc(raw_desc)?;
+         let buf = &unsafe { obj(b, "buffer") }?.buf;
++        // MTLPixelFormatRGB10A8_2P_XR10 (550) and its sRGB twin: 10-bit colour and an alpha plane (icons)
++        if let 550 | 551 = desc.pixel_format {
++            if plane != 0 || chroma_offset == 0 || desc.usage & !1 != 0 {
++                return Err(format!("an RGB10A8_2P_XR10 texture (format {}, plane {plane}, usage {}) is not supported yet", desc.pixel_format, desc.usage).into());
++            }
++            let srgb = desc.pixel_format == 551;
++            desc.pixel_format = 115;
++            let source = crate::YCbCr::new_xr(buf.clone(), (offset, bytes_per_row as u32), (chroma_offset, chroma_bytes_per_row as u32), srgb);
++            return Ok(boxed(NmbTexture { tex: swizzled(Texture::new_ycbcr(&desc, source)?, raw_desc) }));
++        }
+         // MTLPixelFormatYCBCR8_420_2P (500), 422 (502), 444 (503), 10-bit 505-507; the same as sRGB at 520
+         let srgb = (520..=527).contains(&desc.pixel_format);
+         let family = if srgb { desc.pixel_format - 20 } else { desc.pixel_format };
+diff --git a/src/freedreno/drm/darwin/darwin_device.c b/src/freedreno/drm/darwin/darwin_device.c
+index 7450c71..d55cf58 100644
+--- a/src/freedreno/drm/darwin/darwin_device.c
++++ b/src/freedreno/drm/darwin/darwin_device.c
+@@ -227,7 +227,7 @@ darwin_device_new(void)
+     * catch up, so ordering is as before. /var/local/relish-nmb-sync-submit: on the flushing thread, as before. */
+    /* 396: buffers from system memory (darwin_bo.c um_bo_new). /var/local/relish-nmb-pool-first: from the kernel's GPU pool
+     * as before, system memory only when that is full (processes that may not read there do not see the switch) */
+-   d->um = access("/var/local/relish-nmb-pool-first", F_OK) != 0;
++   d->um = access("/var/local/relish-nmb-system-memory", F_OK) == 0;	/* Mi 9: this kernel lacks relish73 (caches flushed when pages change mode), the GPU hangs on such buffers */
+    if (access("/var/local/relish-nmb-sync-submit", F_OK) != 0)
+       util_queue_init(&dev->submit_queue, "relish-sq", 8, 1, 0, NULL);
+    return dev;

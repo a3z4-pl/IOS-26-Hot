@@ -1,0 +1,85 @@
+/* Przejściówka: nasz front Metal (HotMetal2, nmb_* z cepheus/phone/metal2/bridge) -> relish-metal (librelish_nmb.dylib).
+ * Te same nazwy funkcji, ale 6 struktur ma u Relish inny układ i 7 funkcji tam nie ma. relish_tablica: kolejność jak w most/hak.c. */
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include "../cepheus/phone/metal2/bridge/NativeMetalObjects.h"
+typedef struct { uint64_t type, format, width, height, depth, levels, samples, array_length, usage, options, rotation, framebuffer_only, is_drawable, swizzle, allow_gpu_optimized; } RTex;
+typedef struct { NmbTexture *texture; uint64_t level, slice, depth_plane, load, store; double clear[4]; NmbTexture *resolve; uint64_t rlevel, rslice, rdepth, rfilter; } RAtt;
+typedef struct { RAtt colors[8], depth, stencil; uint64_t width, height, array_length, samples; NmbBuffer *visibility; uint64_t tile_width, tile_height, imageblock, threadgroup; } RPass;
+typedef struct { NmbFunction *const *f; uint64_t n; NmbFunction *const *p; uint64_t pn; } RLink;
+typedef struct { NmbFunction *function; uint64_t max_threads, multiple, indirect, stack, adding, mutability[31]; RLink l; } RComp;
+typedef struct { NmbFunction *vertex, *fragment; struct NmbColorAttachment colors[8]; uint64_t depth_format, stencil_format, samples, topology, rasterization, vertex_inputs;
+	struct NmbVertexAttribute attributes[31]; struct NmbVertexLayout layouts[31]; uint64_t tess[8]; RLink v, fr; } RRend;
+#define R(n) __asm__("_" #n)
+extern NmbTexture *r_tn(NmbDevice *, const RTex *) R(nmb_texture_new);
+extern bool r_hs(const NmbDevice *, const RTex *, uint64_t *) R(nmb_device_heap_texture_size_and_align);
+extern NmbTexture *r_hn(const NmbHeap *, const RTex *, uint64_t, bool *) R(nmb_heap_new_texture);
+extern NmbTexture *r_tb(NmbBuffer *, const RTex *, uint64_t, uint64_t, bool) R(nmb_texture_new_on_buffer);
+extern NmbTexture *r_ts(NmbDevice *, NmbBuffer *, const RTex *, uint64_t, uint64_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t, const void *, const void *) R(nmb_texture_new_on_surface);
+extern NmbTexture *r_tl(NmbBuffer *, const RTex *, uint64_t, uint64_t, uint64_t) R(nmb_texture_new_linear);
+extern void r_td(const NmbTexture *, RTex *) R(nmb_texture_describe);
+extern NmbEncoder *r_re(NmbCommandBuffer *, const RPass *) R(nmb_render_encoder_new);
+extern NmbRenderPipeline *r_rp(NmbDevice *, const RRend *) R(nmb_render_pipeline_new);
+extern NmbRenderPipeline *r_ro(NmbDevice *, const RRend *, const struct NmbPipelineOptions *) R(nmb_render_pipeline_new_with_options);
+extern NmbComputePipeline *r_cd(NmbDevice *, const RComp *, const struct NmbPipelineOptions *) R(nmb_compute_pipeline_new_with_descriptor);
+extern bool r_ar(NmbBinaryArchive *, const RRend *) R(nmb_binary_archive_add_render);
+extern bool r_ac(NmbBinaryArchive *, const RComp *) R(nmb_binary_archive_add_compute_descriptor);
+extern bool nmb_function_set_specialized_name(NmbFunction *, const char *);
+
+static const RTex *tx(RTex *o, const struct NmbTextureDescriptor *d) { if (!d) return 0; memset(o, 0, sizeof *o); memcpy(o, d, sizeof *d); o->allow_gpu_optimized = 1; return o; }
+static RLink lk(const struct NmbLinkedFunctions *l) { return (RLink){ l->functions, l->function_count, l->private_functions, l->private_function_count }; }
+static const RRend *rd(RRend *o, const struct NmbRenderPipelineDescriptor *d)
+{
+	if (!d) return 0;
+	memset(o, 0, sizeof *o); o->vertex = d->vertex; o->fragment = d->fragment; memcpy(o->colors, d->colors, sizeof o->colors);
+	o->depth_format = d->depth_format; o->stencil_format = d->stencil_format; o->samples = d->samples; o->topology = d->topology; o->rasterization = d->rasterization; o->vertex_inputs = d->vertex_inputs;
+	memcpy(o->attributes, d->attributes, sizeof o->attributes); memcpy(o->layouts, d->layouts, sizeof o->layouts); o->v = lk(&d->vertex_linked); o->fr = lk(&d->fragment_linked); return o;
+}
+static const RComp *cd(RComp *o, const struct NmbComputePipelineDescriptor *d)
+{
+	if (!d) return 0;
+	o->function = d->function; o->max_threads = d->max_threads; o->multiple = d->multiple_of_execution_width; o->indirect = d->indirect; o->stack = d->max_call_stack_depth; o->adding = d->adding_binary_functions;
+	memcpy(o->mutability, d->mutability, sizeof o->mutability); o->l = lk(&d->linked); return o;
+}
+static RAtt at(const struct NmbPassAttachment *a) { RAtt o = {0}; memcpy(&o, a, sizeof *a); return o; }
+
+static NmbTexture *p_nmb_texture_new(NmbDevice *d, const struct NmbTextureDescriptor *t) { RTex o; return r_tn(d, tx(&o, t)); }
+static bool p_nmb_device_heap_texture_size_and_align(const NmbDevice *d, const struct NmbTextureDescriptor *t, uint64_t out[2]) { RTex o; return r_hs(d, tx(&o, t), out); }
+static NmbTexture *p_nmb_heap_new_texture(const NmbHeap *h, const struct NmbTextureDescriptor *t, uint64_t of) { RTex o; bool b; return r_hn(h, tx(&o, t), of, &b); }
+static NmbTexture *p_nmb_texture_new_on_buffer(NmbBuffer *b, const struct NmbTextureDescriptor *t, uint64_t of, uint64_t row, bool s) { RTex o; return r_tb(b, tx(&o, t), of, row, s); }
+static NmbTexture *p_nmb_texture_new_linear(NmbBuffer *b, const struct NmbTextureDescriptor *t, uint64_t of, uint64_t row, uint64_t img) { RTex o; return r_tl(b, tx(&o, t), of, row, img); }
+/* płaszczyzna powierzchni jako tekstura liniowa; formaty z dwóch płaszczyzn (YCbCr 500-527, ikony 550/551) składa relish-metal */
+static NmbTexture *p_nmb_texture_new_iosurface(NmbBuffer *b, const struct NmbTextureDescriptor *t, const struct NmbSurfacePlane *p)
+{
+	RTex o; if (!p || !t) return 0;
+	if (p->has_ycbcr && t->format >= 500 && t->format <= 551) {
+		uint32_t m = !p->matrix ? 0 : strstr(p->matrix, "2020") ? 2 : strstr(p->matrix, "709") ? 1 : 0;
+		return r_ts(0, b, tx(&o, t), p->offset, p->bytes_per_row, p->pixel_format, p->plane, p->width, p->height, p->chroma_offset, p->chroma_bytes_per_row, m, 0, 0);
+	}
+	return r_tb(b, tx(&o, t), p->offset, p->bytes_per_row, true);
+}
+static void p_nmb_texture_describe(const NmbTexture *t, struct NmbTextureDescriptor *out) { RTex o; if (!out) return; memcpy(&o, out, sizeof *out); r_td(t, &o); memcpy(out, &o, sizeof *out); }
+static NmbEncoder *p_nmb_render_encoder_new(NmbCommandBuffer *c, const struct NmbRenderPassDescriptor *d)
+{
+	RPass o; if (!d) return 0;
+	memset(&o, 0, sizeof o); for (int i = 0; i < 8; i++) o.colors[i] = at(&d->colors[i]);
+	o.depth = at(&d->depth); o.stencil = at(&d->stencil); o.width = d->width; o.height = d->height; o.array_length = d->array_length; o.samples = d->samples; o.visibility = d->visibility; return r_re(c, &o);
+}
+static NmbRenderPipeline *p_nmb_render_pipeline_new(NmbDevice *v, const struct NmbRenderPipelineDescriptor *d) { RRend o; return r_rp(v, rd(&o, d)); }
+static NmbRenderPipeline *p_nmb_render_pipeline_new_with_options(NmbDevice *v, const struct NmbRenderPipelineDescriptor *d, const struct NmbPipelineOptions *p) { RRend o; return r_ro(v, rd(&o, d), p); }
+static NmbComputePipeline *p_nmb_compute_pipeline_new_with_descriptor(NmbDevice *v, const struct NmbComputePipelineDescriptor *d, const struct NmbPipelineOptions *p) { RComp o; return r_cd(v, cd(&o, d), p); }
+static bool p_nmb_binary_archive_add_render(NmbBinaryArchive *a, const struct NmbRenderPipelineDescriptor *d) { RRend o; return r_ar(a, rd(&o, d)); }
+static bool p_nmb_binary_archive_add_compute_descriptor(NmbBinaryArchive *a, const struct NmbComputePipelineDescriptor *d) { RComp o; return r_ac(a, cd(&o, d)); }
+static NmbFunction *p_nmb_function_new_with_descriptor(NmbLibrary *l, const char *n, const char *s, uint64_t op, const struct NmbConstant *c, uint32_t k, bool ma)
+{
+	(void)op; NmbFunction *f = ma ? nmb_function_new_specialized(l, n, c, k) : nmb_function_new(l, n); if (f && s && *s) nmb_function_set_specialized_name(f, s); return f;
+}
+static uint64_t p_nmb_buffer_heap_offset(const NmbBuffer *b) { (void)b; return 0; }
+static uint64_t p_nmb_texture_heap_offset(const NmbTexture *t) { (void)t; return 0; }
+static uint64_t p_nmb_compute_pipeline_static_threadgroup_memory(const NmbComputePipeline *p) { (void)p; return 0; }
+static bool p_nmb_compute_pipeline_required_threads(const NmbComputePipeline *p, uint64_t out[3]) { (void)p; if (!out) return false; out[0] = out[1] = out[2] = 0; return true; }
+static int p_nmb_selftest(void) { return 0; }
+@DEKL@
+__attribute__((visibility("default"))) void *const relish_tablica[] = { @LISTA@ };

@@ -1,0 +1,14 @@
+--- a/crates/metal2vulkan/src/library/function.rs
++++ b/crates/metal2vulkan/src/library/function.rs
+@@ -431,6 +431,11 @@
+         &self.library
+     }
+ 
++    /// The function's own AIR bitcode, as the library holds it (for relish-gpu's AIR -> NIR reader).
++    pub fn air_bitcode(&self) -> Result<&[u8], Error> {
++        self.bitcode()
++    }
++
+     /// The function's index in the library's function table.
+     pub fn index(&self) -> u32 {
+         self.index

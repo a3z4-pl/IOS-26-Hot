@@ -94,6 +94,18 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   On the phone (`mios29-828`): "on, three buffers", and the user reports the tearing gone. Dragging home pages 59.9 fps, search 46, Control
   Center 53 (one 4.6 s run each, 828x1792, so not only this change). 828x1792 is the default of the local build from now on.
   Off: boot-args `cepflip=0`, `cepvsync=0` (timer only). Tools that read the panel's memory must ask 0x0ae05014 where it is.
+- **Trial: Relish's native Metal driver under the whole interface (2026-12-29, not the default, not in any image).** `phone/relish`: relish-gpu `d504aed` with
+  Mesa `85fda3b`, both patched, behind an adapter that gives the 138 `nmb_*` entries of our front their Relish layout (`przejscie.c.in`). The kernel is
+  unchanged; buffers come from the GPU pool, since system-memory ones need Relish's kernel patch 73. A process takes it when
+  `/private/var/local/relish-raz-PROCESS` exists at its start (removed at once, so a crash falls back) or `relish-PROCESS` (always).
+  Observed: the UI starts and no crash of backboardd was logged. Per frame, Relish / current driver: Control Center tiles 53-54 / 42-47 fps, CPU
+  25-26 / 26-31 ms; page flicks 60 / 60 fps, CPU 12-13 / 14.5 ms; slow pages CPU 14 / 16 ms; search about the same (57.7 / 54.8-56.5 fps, one Relish
+  run). GPU time was mostly lower but varies between runs. Few runs each, and other work was going on on the phone.
+  Fixed here: format 550 (`RGB10A8_2P_XR10`, icons in search) was refused, so those icons were empty; its two planes are now converted to RGBA16Float
+  when their checksum changes.
+  **Open, blocks using it**: after search is closed quickly, a strip of the search field's glass often stays above the dock (18 of 24 tries with Relish over all
+  switch settings, 0 of 9 with the current driver). It survives a page change. Not caused by draw culling, heap aliasing or binding dedupe
+  (`relish-nmb-no-cull`, `-no-heap-alias`, `-no-dedupe`). Not measured: long use, memory over time, apps with their own Metal.
 - **`live-glass` has to exist before SpringBoard starts (2026-12-29).** Observed: with the file made a minute after the boot (as the local build did),
   Notification Center's sheet has no refraction at its edge for as long as SpringBoard lives; restarting backboardd with the file there brings it
   back, taking the file away for the restart breaks it again. Cause, from `inject_sysfix.c`: a CABackdropLayer made while glass is off gets
