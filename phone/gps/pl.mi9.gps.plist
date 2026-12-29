@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>Label</key><string>pl.mi9.gps</string>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>ProcessType</key><string>Standard</string>
+	<key>ProgramArguments</key><array><string>/var/local/bin/gps-mi9</string><string>usluga</string></array>
+	<key>StandardOutPath</key><string>/var/local/gps.log</string>
+	<key>StandardErrorPath</key><string>/var/local/gps.log</string>
+	<key>UserName</key><string>root</string>
+</dict></plist>
