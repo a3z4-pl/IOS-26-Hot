@@ -70,6 +70,13 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   Longest frame 23-40 ms, 11-13 frames in the first 200 ms instead of 6-11 (A/B/A/B, same boot). The user confirms it is smoother.
   Still open: frames of 25-40 ms while two pages are visible and ~30 ms per frame in Control Center, both spent in backboardd (HotMetal2 encode).
   Also open: one measurement gave 30 fps on the interface as booted and 50-55 after restarting it; not explained.
+- **GPU at 675 MHz (`mios24`, started 2026-12-29 11:41)**: `sweetgpufreq=6`. This SM8150 is speed bin 0 (fuse 0x784130), and the OpenELA kernel used on it before
+  allows 675 and 770 MHz at the same NOM_L1 level. Clock checked with the CP cycle counter against the 19.2 MHz counter: 585 before, 667-679 now. GPU time
+  per frame on the home pages 13-16.6 -> about 8.5 ms. Control Center with glass stays at 30 fps: there the CPU is the limit (about 35 ms per frame).
+  Touching the screen puts all cores at full clock at once, for 3 s; that was measured and is not a problem.
+- **Image size limit**: ABL accepted a 92 MB `fastboot boot` image and silently stayed in fastboot (`mios23` has the same size); 78 MB is the largest that started.
+  `libturnip.dylib` (17 MB, unchanged, already on the phone) is left out of the overlay now, which gives 75 MB.
+- `mios24` came up with four ghost fingers 4.6 s after the touch chip started and no finger events since, the pattern of the earlier dead-touch starts.
 - **metal2vulkan rebuilt on Linux, 60 fps on the home pages (in `mios23`, measured live on `mios22`, 2026-12-29)**: `phone/metal2/linux/`. The Rust
   bridge (same pin and patches) is built with fat LTO, `target-cpu=cortex-a76` and a profile recorded on the phone (PGO), linked with `ld64.lld` as
   `libhotmost.dylib` and spliced into the ready-made `HotMetal2`: every `nmb_*` entry jumps through a table in the unused end of `__DATA` that the
