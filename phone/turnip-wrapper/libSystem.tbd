@@ -5,5 +5,5 @@ install-name: '/usr/lib/libSystem.B.dylib'
 current-version: 1351
 exports:
   - targets: [ arm64-ios ]
-    symbols: [ _dlopen, _dlsym, _dladdr, _malloc, _free, _memcpy, _strcmp, _strlen, _strrchr, _snprintf, _open, _write, _close, _access, _getprogname, _getpid, __tlv_bootstrap, _os_unfair_lock_lock, _os_unfair_lock_unlock, dyld_stub_binder ]
+    symbols: [ _dlopen, _dlsym, _dladdr, _malloc, _free, _memcpy, _strcmp, _strlen, _strrchr, _snprintf, _open, _write, _close, _access, _getprogname, _getpid, _sigaction, _mach_task_self_, _task_threads, _thread_info, ___pthread_kill, _mach_port_deallocate, _vm_deallocate, _pthread_create, _pthread_detach, _usleep, _mach_thread_self, _unlink, _mincore, ___error, _calloc, _sysctlbyname, _realloc, _malloc_size, _mprotect, _memset, _strncmp, __dyld_image_count, __dyld_get_image_header, __dyld_get_image_name, __tlv_bootstrap, _os_unfair_lock_lock, _os_unfair_lock_unlock, dyld_stub_binder ]
 ...

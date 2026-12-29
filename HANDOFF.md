@@ -5,7 +5,7 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
-### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, WI-FI, NO MORE FREEZE (image `mios21`, kernel `0151` patched, 2026-12-28)
+### XIAOMI MI 9 (`cepheus`): iOS 26.5.2 FROM PHONE STORAGE, TOUCH, CONTROL CENTER, WALLPAPER, WIDGETS, WI-FI, NO MORE FREEZE (image `mios22`, kernel `0151` patched, 2026-12-28)
 - **Kernel**: the ready-made `0151` with the Mi 9 parts patched into the binary (no Mac needed): `tools/inject-touch.py` (touch driver of
   patch `0152`, plus `tools/cepheus_pool.c`) and `tools/set-panel-height.py` (2340 lines). Not built from source yet.
 - **Start**: `fastboot boot` only; `boot` is not flashed. Root is the partition renamed `darwin`, the only one the kernel writes.
@@ -63,7 +63,15 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   Same boot, fixes off / on, two short runs each: GPU 18.7 and 20.6 / 13.7 and 12.7 ms per frame; frame rate 42.6 and 46.4 / 45.4 and 49.6,
   a difference no larger than the spread between runs. Large images are checked a quarter at a time, so a small change can show up to 3 uses late.
   Off switches: `/private/var/local/bez-pomijania-kopii`, `/private/var/local/bez-szybkich-shaderow`, then restart backboardd.
-  What limits the frame rate now is not settled: in `mios20` backboardd used about 24 ms of CPU per frame.
+- **What limits the frame rate: one backboardd thread** (sampled from inside, `phone/turnip-wrapper/profil.h`: a thread signals every running thread
+  each ms; ITIMER_PROF is useless here, it lands on kernel exits). About 85% of backboardd's CPU is the drawing thread, all of backboardd 22 to 24 ms
+  per frame while dragging: HotMetal2 about 45% (flat, no single hot spot), QuartzCore 15%, our wrapper 9%. The thread only used the A76 cores but
+  was on the 2841 MHz one a fifth of the time.
+- **Pinning it to cpu 7 (`mios22`)**: the wrapper calls `kern.sched_thread_bind_cpu`; needs boot-arg `enable_skstb=1` and `tools/set-thread-bind.py`
+  (the sysctl opened to uid 501), and the file `/private/var/local/rdzen`. CPU per frame 20.5, 21.1, 21.2 ms pinned; 23.3, 24.1 free; frame rate 46 to 54
+  against 39 to 50. First pair after boot left out (another screen was up in one of the two).
+- **Did not help**: caching freed blocks for HotMetal2 and Turnip (97% hits, same CPU per frame).
+- **Do not write to kernel memory with `pmem w` on a live phone**: the first word written to the boot-args string hung it. Reading is fine.
 - **Per-tile GPU tracing distorts**: it adds about 1.4 ms to every full-screen pass. Use
   `TU_GPU_TRACEPOINT=-draw_ib_gmem,-gmem_load,-gmem_store,-gmem_clear,-sysmem_clear`.
 - **Port 2223 (`mios21`)**: the file and command server has no password and listened on every interface, so with Wi-Fi up the whole network had root
@@ -71,7 +79,7 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 - **Charging**: `cepheus-battery laduj` keeps the input limit (only register 0x1370) at 1600, 1500 or 500 mA depending on the port. Wall charger: about
   +0.9 A into the battery. PC USB-C port that advertises 3 A: +0.2 A with the screen on. As a launchd job (`laduj usluga`) it starts by itself (seen after the second `mios21` start).
 - **Touch again after TWRP**: `mios21` started straight from TWRP gave six ghost fingers and then silence, also with `touch_off_ms=2000`, so that
-  alone is not enough. After a full power-off the next start had none. The Fastboot page on the home screen works: fastboot after about 90 s.
+  alone is not enough. After a full power-off the next start had none. The same after a hang and buttons into fastboot (`mios22`). The Fastboot page on the home screen works: fastboot after about 90 s.
 - **Phone dropped to fastboot by itself once (`mios20`)**: during repeated `pstack` on backboardd. The kernel log ends without a panic; cause not known.
 - **Weather app**: no data. Its token request needs a FairPlay/Mescal signature (`AMSFairPlayGetHardwareInfo -42184`), which only Apple hardware has; left alone.
 - **Touch**: after Android or TWRP the chip reports ghost fingers and then goes silent. Working order: power the phone fully off, then enter

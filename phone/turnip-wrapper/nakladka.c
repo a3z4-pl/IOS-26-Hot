@@ -142,10 +142,25 @@ static void zapisany(VkImage i) { os_unfair_lock_lock(&z_m); wpis *e = szukaj(OB
 static void VKAPI_CALL m_cib(VkCommandBuffer c, VkImage i, VkImageLayout l, VkBuffer b, uint32_t n, const VkBufferImageCopy *r) { zapisany(i); r_cib(c, i, l, b, n, r); }
 static void VKAPI_CALL m_cib2(VkCommandBuffer c, const VkCopyImageToBufferInfo2 *i) { zapisany(i->srcImage); r_cib2(c, i); }
 
+#include "profil.h"
+/*
+ * Wątek rysujący backboardd na najszybszy rdzeń (7: 2841 MHz, pozostałe szybkie 2419). Wymaga startu z enable_skstb i jądra, które
+ * wpuszcza do kern.sched_thread_bind_cpu zwykłych użytkowników; bez tego nic nie zmienia. Włącznik (domyślnie nie): /private/var/local/rdzen
+ */
+extern int sysctlbyname(const char *, void *, ul *, void *, ul);
+static void rdzen(void)
+{
+	static int stan = -1; static __thread unsigned moje;
+	if (!stan || ++moje != 200) return;			/* 200 kopii z tego samego wątku = to on rysuje */
+	if (stan < 0) stan = !strcmp(getprogname(), "backboardd") && !access("/private/var/local/rdzen", 0);
+	if (!stan) return;
+	int r = 7, e = sysctlbyname("kern.sched_thread_bind_cpu", 0, 0, &r, sizeof(r)); char b[80];
+	snprintf(b, sizeof(b), "rdzen 7: %d, errno %d", e, e ? *__error() : 0); dziennik(b);
+}
 /* 1 = obraz ma już dokładnie tę zawartość */
 static int zbedna(VkBuffer b, VkImage i, u64 off, unsigned rl, unsigned rh, VkOffset3D o, VkExtent3D e)
 {
-	(void)rh; u64 adr = 0; unsigned bpp = 0;
+	(void)rh; profil(); rdzen(); u64 adr = 0; unsigned bpp = 0;
 	os_unfair_lock_lock(&z_m);
 	wpis *w = szukaj(OBR, (u64)i), *q, *m;
 	if (w && w->bpp && !o.x && !o.y && !o.z && e.width == w->w && e.height == w->h && (q = szukaj(BUF, (u64)b)) && (m = szukaj(PAM, q->a)) && m->a) { adr = m->a + q->b + off; bpp = w->bpp; }
