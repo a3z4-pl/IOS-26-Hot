@@ -496,6 +496,8 @@ def main():
     ap.add_argument('--drop-job', action='append', default=[],
                     help='LaunchDaemon label to take out of launchd.plist (repeatable): for a daemon that keeps exiting, '
                          'whose clients would wait forever for an answer (without the job their lookup fails at once)')
+    ap.add_argument('--inject', action='append', default=[],
+                    help='"LIBRARY PROCESS...": one more line for /private/var/local/inject.conf (repeatable)')
     ap.add_argument('--add-job', action='append', default=[],
                     help='plist of a LaunchDaemon to put back into launchd.plist (repeatable), e.g. Apple\'s own '
                          'com.apple.nanoregistryd.plist: without it NanoRegistry\'s clients (timed, dasd, donotdisturbd, '
@@ -1178,7 +1180,8 @@ def main():
             b'/usr/local/lib/libhot_sysfix.dylib SpringBoard\n'
             b'/usr/local/lib/libhot_sysfix.dylib akd\n'
             b'/usr/local/lib/libhot_sysfix.dylib cdpd\n'
-            b'/usr/local/lib/libhot_appfix.dylib @userapps\n',
+            b'/usr/local/lib/libhot_appfix.dylib @userapps\n'
+            + b''.join(x.strip().encode() + b'\n' for x in args.inject),
             mode=0o644,
         )
 

@@ -154,6 +154,7 @@ static void VKAPI_CALL m_cib2(VkCommandBuffer c, const VkCopyImageToBufferInfo2 
 
 #include "profil.h"
 #include "strony.h"
+#include "limity.h"
 #include "centrum.h"
 #include "oddawanie.h"
 /*

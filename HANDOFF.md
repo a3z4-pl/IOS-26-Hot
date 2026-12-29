@@ -61,6 +61,12 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   empty battery, a long time without cable. From user space: `phone/tools/cepheus-battery.c` (reads; the keys
   driver shares the SPMI observer, so an answer counts only if the command register still holds our command). First readings: 59%, and on a PC port
   (SDP, 500 mA limit) the battery still LOSES 0.3 to 1.3 A. A wall charger has not been tried under iOS.
+- **Photos (started, 2026-12-29)**: it crashed at launch (`PXCreateContext`): `-[_MTLDevice limits]` is all zeros here because the frontend's
+  `initLimits` is empty, so every texture counts as too large and a 1x1 image is scaled to 0x0. `phone/turnip-wrapper/limity.h` fills the texture limits
+  (offsets 128..156) with the Adreno 640's. Now the app opens and shows single pictures. Open: in the grid all tiles show the same picture, sometimes
+  mixed from two (with the wrapper's copy skipping on or off; the files and thumbnails are intact; guess: slices of an array texture), and some launches
+  were black after 8 s. `fileproviderd` aborts in `-[FPDDomain volume]` at each launch, cause unknown.
+- **`make-ios26-overlay.py --inject "LIBRARY PROCESS..."`** adds a line to `inject.conf` (built, not booted yet).
 - **Smoothness (`mios21`, measured on the phone, home screen dragged without a pause)**: `phone/turnip-wrapper/` is installed as
   `libvulkan_freedreno.dylib` in HotMetal2.bundle and loads the real Turnip as `libturnip.dylib`. It (1) skips buffer-to-image copies whose
   source has not changed (rows are aligned to 16 bytes, Adreno wants 64, so the bridge copies every image before every use: about 80 copies per
