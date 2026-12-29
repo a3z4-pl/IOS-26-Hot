@@ -16,8 +16,8 @@
 
 #define AMP		0x40u
 #define RESET_GPIO	89u		/* NORTH, active low */
-#define GAIN_DB		10u		/* analogue, Android uses 17 with the protection DSP */
-#define DIG_DB_DEFAULT	(-6)
+#define GAIN_DB		13u		/* analogue, Android uses 17 with the protection DSP */
+#define DIG_DB_DEFAULT	(-3)
 #define LEVEL_FILE	"/var/local/glosnik-db"	/* optional: digital level, -40..0 dB */
 
 #define FATAL_ERRS	(0x80000000u | 0x20000u | 0x100u | 0x80u | 0x40u)	/* amp short, over temp, boost short/uvp/ovp */
@@ -169,6 +169,19 @@ int
 cs35l41_probe_only(void)
 {
 	return probe();
+}
+
+/* Live analogue gain, only while the amplifier is off (the daemon uses the same bus when it switches it) */
+int
+cs35l41_gain(unsigned db)
+{
+	if (db > 16 || rd(0x0) != 0x35a40u || (rd(0x2014) & 1u)) {
+		adsp_log("cs35l41: gain not changed (0..16 dB, amplifier present and off)");
+		return -1;
+	}
+	upd(0x6c04, 0x1fu << 5, db << 5);
+	adsp_log("cs35l41: gain now %u dB", (rd(0x6c04) >> 5) & 0x1fu);
+	return 0;
 }
 
 int

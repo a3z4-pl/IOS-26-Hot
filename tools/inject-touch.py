@@ -88,13 +88,15 @@ def main():
     assert source.count(entry_line) == 1
     pool = open(os.path.join(HERE, 'cepheus_pool.c')).read()
     head, tail = source.split(entry_line)
-    tail = tail.replace('\tPE_parse_boot_argn("ceptouch"', '\tcepheus_pool_init();\n\tcepheus_battery_init();\n\tPE_parse_boot_argn("ceptouch"', 1)
+    tail = tail.replace('\tPE_parse_boot_argn("ceptouch"', '\tcepheus_pool_init();\n\tcepheus_battery_init();\n\tcepheus_use_init();\n\tPE_parse_boot_argn("ceptouch"', 1)
     assert 'cepheus_battery_init();' in tail
     # and frames without tearing (cepheus_flip.c); --no-flip leaves them out
     flip = '' if '--no-flip' in sys.argv else open(os.path.join(HERE, 'cepheus_flip.c')).read()
     # and the real battery percentage (cepheus_battery.c)
     battery = open(os.path.join(HERE, 'cepheus_battery.c')).read()
-    source = head + pool + flip + battery + entry_line + tail
+    # and use counts of surfaces (cepheus_use.c)
+    use = open(os.path.join(HERE, 'cepheus_use.c')).read()
+    source = head + pool + flip + battery + use + entry_line + tail
     K, D = MachO(open(kernel, 'rb').read()), compile_driver(source)
     ksym = {}
     for name, t, _, v in K.sym:
@@ -222,6 +224,20 @@ def main():
         for pc in found:
             K.word(pc, 0x94000000 | (ours[new] - pc) >> 2 & 0x3ffffff)
         print(f'{len(found)} call(s) of {called} in {inside} -> {new} {ours[new]:#x}')
+    # pointers: the surface client's traps 0, 1 and 15, and SweetSurfaceRef::free in its vtable
+    trap, free = ks('__ZN23IOSurfaceRootUserClient12trapUseCountEPvS0_S0_S0_S0_S0_'), ks('__ZN15SweetSurfaceRef4freeEv')
+    assert [K.word(trap + o) for o in (0, 4)] == [0x2a1f03e0, 0xd65f03c0], 'trapUseCount does something'
+    # fLock, ref->surface, surface->id, surface->state where cepheus_use.c has them
+    release, add = ks('__ZN23IOSurfaceRootUserClient11trapReleaseEPvS0_S0_S0_S0_S0_'), ks('__ZN23IOSurfaceRootUserClient6addRefEP12SweetSurfacePP15SweetSurfaceRefPb')
+    assert [K.word(release + o) for o in (0x14, 0x54, 0x58, 0x84)] == [0xf9407000, 0xf9400808, 0xb9400d08, 0xb9402808]
+    assert K.word(add + 0x114) == 0xf941b680 and K.word(add + 0x130) == 0xf90012c0
+    table, vtable = ks('__ZL19sweet_surface_traps'), ks('__ZTV15SweetSurfaceRef')
+    for at_, was, new in [(table + 24 * i + 8, trap, n) for i, n in ((0, '_cepheus_use_inc'), (1, '_cepheus_use_dec'), (15, '_cepheus_use_mode'))] + \
+            [(vtable + 8 * 24, free, '_cepheus_use_ref_free')]:
+        o = K.off(at_)
+        assert struct.unpack_from('<Q', K.b, o)[0] == was, f'{at_:#x}: not the pointer expected'
+        struct.pack_into('<Q', K.b, o, ours[new])
+        print(f'pointer at {at_:#x} -> {new} {ours[new]:#x}')
     open(out, 'wb').write(K.b)
     print(f'code {lo:#x}..{ta:#x} of {hi:#x}, variables {dlo:#x}..{da:#x} of {dhi:#x} and {ilo:#x}..{ia:#x}, '
           f'cepheus_touch_init {entry:#x} called from {hook[0][0]:#x}')

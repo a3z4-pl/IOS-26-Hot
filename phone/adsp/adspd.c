@@ -790,6 +790,9 @@ main(int argc, char **argv)
 		return cmd_i2c_scan();
 	}
 #ifdef CEPHEUS
+	if (strcmp(cmd, "gain") == 0 && argc > 2) {
+		return pm_open_dev() == 0 && cs35l41_gain((unsigned)atoi(argv[2])) == 0 ? 0 : 1;
+	}
 	if (strcmp(cmd, "amp") == 0) {		/* only wakes and identifies the amplifier */
 		return pm_open_dev() == 0 && cs35l41_probe_only() == 0 ? 0 : 1;
 	}

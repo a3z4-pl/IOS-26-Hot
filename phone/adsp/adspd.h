@@ -195,6 +195,7 @@ void     spk_i2c_scan_bus(void);
 int      spk_i2c_write32(uint8_t addr7, uint32_t reg, uint32_t val);
 int      spk_i2c_read32(uint8_t addr7, uint32_t reg, uint32_t *val);
 int      cs35l41_probe_only(void);
+int      cs35l41_gain(unsigned db);
 
 /* ---- Maxim MAX98927L/R stereo amplifier (max98927.c) ---- */
 int      max98927_init_stereo(void);

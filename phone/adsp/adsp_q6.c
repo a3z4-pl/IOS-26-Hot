@@ -1374,8 +1374,14 @@ adsp_q6_tick(void)
 		}
 		bool signal = fill_period_pcm(pcm_buf, ADSP_PCM_PERIOD_FRAMES);
 #ifdef CEPHEUS	/* one speaker */
+		/* The amplifier's protection DSP is not loaded: a 250 Hz high-pass (2nd order) keeps the cone's travel down */
+		static double z1, z2;
 		for (uint32_t i = 0; i < ADSP_PCM_PERIOD_FRAMES; i++) {
-			pcm_buf[2 * i] = pcm_buf[2 * i + 1] = (int16_t)((pcm_buf[2 * i] + pcm_buf[2 * i + 1]) / 2);
+			double x = (pcm_buf[2 * i] + pcm_buf[2 * i + 1]) / 2.0, y = 0.977125627265 * x + z1;
+
+			z1 = -1.954251254531 * x - (-1.953727949141) * y + z2 + 1e-9;
+			z2 = 0.977125627265 * x - 0.954774559921 * y;
+			pcm_buf[2 * i] = pcm_buf[2 * i + 1] = (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
 		}
 #endif
 		uint64_t pa = ADSP_DMA_PA + (uint64_t)p * ADSP_DMA_PERIOD_ALLOC;
