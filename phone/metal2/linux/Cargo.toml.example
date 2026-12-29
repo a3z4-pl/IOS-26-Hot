@@ -1,0 +1,19 @@
+[package]
+name = "native-metal-bridge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+[workspace]
+[lib]
+crate-type = ["staticlib"]
+path = "CEPHEUS/phone/metal2/bridge/NativeMetalBridge.rs"
+[dependencies]
+metal2vulkan = { path = "SRC/crates/metal2vulkan", features = ["ash"] }
+metal2vulkan-runtime = { path = "SRC/crates/metal2vulkan-runtime" }
+libc = "0.2"
+sha2 = "0.10"
+[profile.release]
+panic = "unwind"
+debug = 1
+lto = "fat"
+codegen-units = 1

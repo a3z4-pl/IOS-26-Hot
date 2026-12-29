@@ -70,6 +70,13 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   Longest frame 23-40 ms, 11-13 frames in the first 200 ms instead of 6-11 (A/B/A/B, same boot). The user confirms it is smoother.
   Still open: frames of 25-40 ms while two pages are visible and ~30 ms per frame in Control Center, both spent in backboardd (HotMetal2 encode).
   Also open: one measurement gave 30 fps on the interface as booted and 50-55 after restarting it; not explained.
+- **metal2vulkan rebuilt on Linux, 60 fps on the home pages (in `mios23`, measured live on `mios22`, 2026-12-29)**: `phone/metal2/linux/`. The Rust
+  bridge (same pin and patches) is built with fat LTO, `target-cpu=cortex-a76` and a profile recorded on the phone (PGO), linked with `ld64.lld` as
+  `libhotmost.dylib` and spliced into the ready-made `HotMetal2`: every `nmb_*` entry jumps through a table in the unused end of `__DATA` that the
+  dylib's constructor fills. No Mac and no iOS SDK needed. Continuous drag, original / rebuilt, two rounds in opposite order: 54.8, 53.6 / 60.1, 59.9 fps;
+  half way between two pages 52.2, 50.9 / 60.1, 60.1; CPU per frame about 20-22 / 16-17.5 ms. LTO and cpu tuning alone gave only +2-4 fps.
+  Control Center about 25 -> 30 fps, App Library flicks still 25-30 ms per frame. Screens look the same. The profile and binaries are not in git.
+  Tried without gain: not re-checking an image twice per submit (124 repeats in 22000 checks).
 - **What limits the frame rate: one backboardd thread** (sampled from inside, `phone/turnip-wrapper/profil.h`: a thread signals every running thread
   each ms; ITIMER_PROF is useless here, it lands on kernel exits). About 85% of backboardd's CPU is the drawing thread, all of backboardd 22 to 24 ms
   per frame while dragging: HotMetal2 about 45% (flat, no single hot spot), QuartzCore 15%, our wrapper 9%. The thread only used the A76 cores but
