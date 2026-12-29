@@ -1392,6 +1392,13 @@ static void scheduled(void *context);
   }
  }
  auto attachment=[&](MTLRenderPassAttachmentDescriptor *a,NmbPassAttachment &out)->bool {
+  // Slots of nmb_next_pass_resolve: 0-7 colors, 8 depth, 9 stencil, in the order of the descriptor's members.
+  if(a.texture && (a.storeAction==MTLStoreActionMultisampleResolve || a.storeAction==MTLStoreActionStoreAndMultisampleResolve) && a.resolveTexture) {
+   if(![(id)a.resolveTexture isKindOfClass:[NBTexture class]])return false;
+   NBTexture *target=(NBTexture *)a.resolveTexture;if(target.surface){[_surfaces addObject:target];[_writtenSurfaces addObject:target];}
+   [_resourceOwners addObject:target];
+   if(!nmb_next_pass_resolve((uint32_t)(&out-pass.colors),target.handle,a.resolveLevel,a.resolveSlice,a.resolveDepthPlane))return false;
+  }
   if(!a.texture)return true;
   if(![(id)a.texture isKindOfClass:[NBTexture class]])return false;
   NBTexture *texture=(NBTexture *)a.texture;if(texture.surface){[_surfaces addObject:texture];[_writtenSurfaces addObject:texture];}

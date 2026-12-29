@@ -2300,10 +2300,39 @@ fn texture_of(a: &NmbPassAttachment) -> Result<Option<Texture>, String> {
     if a.texture.is_null() { Ok(None) } else { Ok(Some(get(a.texture)?.0.clone())) }
 }
 
+/// What the next render pass of this thread resolves into: slot 0-7 colors, 8 depth, 9 stencil.
+struct PassResolve {
+    slot: usize,
+    texture: Texture,
+    target: Vec<(usize, usize)>,
+    level: u64,
+    slice: u64,
+    depth_plane: u64,
+}
+
+thread_local! {
+    static RESOLVES: RefCell<Vec<PassResolve>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Named just before `nmb_render_encoder_new` on the same thread, which takes them all. A call of its own keeps
+/// `NmbRenderPassDescriptor` as older frontends know it.
+#[unsafe(no_mangle)]
+pub extern "C" fn nmb_next_pass_resolve(slot: u32, texture: *mut NmbTexture, level: u64, slice: u64, depth_plane: u64) -> bool {
+    guard(false, || {
+        let t = get(texture)?;
+        let mut target = Vec::new();
+        target.extend(t.1);
+        let resolve = PassResolve { slot: slot as usize, texture: t.0.clone(), target, level, slice, depth_plane };
+        RESOLVES.with(|r| r.borrow_mut().push(resolve));
+        Ok(true)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_encoder_new(command_buffer: *mut NmbCommandBuffer, descriptor: *const NmbRenderPassDescriptor)
                                          -> *mut NmbEncoder {
     guard(std::ptr::null_mut(), || {
+        let resolves = RESOLVES.with(|r| std::mem::take(&mut *r.borrow_mut()));
         let d = get(descriptor)?;
         let mut pass = RenderPassDescriptor::new();
         for (slot, a) in pass.color_attachments.iter_mut().zip(d.colors.iter()) {
@@ -2341,6 +2370,26 @@ pub extern "C" fn nmb_render_encoder_new(command_buffer: *mut NmbCommandBuffer, 
         let mut targets = Vec::new();
         for a in d.colors.iter().filter(|a| !a.texture.is_null()) {
             targets.extend(get(a.texture)?.1);
+        }
+        for r in resolves {
+            match r.slot {
+                8 => {
+                    let a = &mut pass.depth_attachment;
+                    (a.resolve_texture, a.resolve_level, a.resolve_slice, a.resolve_depth_plane) =
+                        (Some(r.texture), r.level, r.slice, r.depth_plane);
+                }
+                9 => {
+                    let a = &mut pass.stencil_attachment;
+                    (a.resolve_texture, a.resolve_level, a.resolve_slice, a.resolve_depth_plane) =
+                        (Some(r.texture), r.level, r.slice, r.depth_plane);
+                }
+                slot => {
+                    let a = pass.color_attachments.iter_mut().nth(slot).ok_or("resolve slot")?;
+                    (a.resolve_texture, a.resolve_level, a.resolve_slice, a.resolve_depth_plane) =
+                        (Some(r.texture), r.level, r.slice, r.depth_plane);
+                    targets.extend(r.target);
+                }
+            }
         }
         begin(command_buffer, Kind::Render(Box::new(pass), targets))
     })

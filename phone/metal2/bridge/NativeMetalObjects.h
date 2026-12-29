@@ -253,6 +253,8 @@ struct NmbRenderPassDescriptor {
     uint64_t width, height, array_length, samples;
     NmbBuffer *visibility; /* the pass's visibility result buffer, or null */
 };
+/* What this thread's next render pass resolves into; slot 0-7 colors, 8 depth, 9 stencil. Taken by nmb_render_encoder_new. */
+bool nmb_next_pass_resolve(uint32_t slot, NmbTexture *, uint64_t level, uint64_t slice, uint64_t depth_plane);
 NmbEncoder *nmb_render_encoder_new(NmbCommandBuffer *, const struct NmbRenderPassDescriptor *);
 bool nmb_encoder_end(NmbEncoder *);
 void nmb_encoder_discard(NmbEncoder *);

@@ -5,6 +5,13 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 00:45, Maps draws its map (live on the phone, `libhotmost`).** Observed: VectorKit renders into a 4x multisampled memoryless texture (828x1792, format 81, store action 2) and names the
+  drawable as `resolveTexture`; `renderCommandEncoderWithDescriptor:` never read that property, so every draw was made and the picture thrown away (12 passes, 2552 draws, map area exactly 0,0,0).
+  New `nmb_next_pass_resolve(slot, texture, level, slice, plane)` hands colour, depth and stencil targets to the runtime, which already resolves. The frontend source calls it; the prebuilt HotMetal2 gets it
+  from a method hook in `phone/metal2/linux/hak.c.in`. Checked: map, labels, panning, zooming twice; opening an app is as smooth as before (three runs each). Not checked: satellite, 3D, other apps that
+  use MSAA, depth/stencil resolve filters (the runtime's default is used).
+  `tools/trace/{przebiegi,metal}.h` log one program's Vulkan passes and Metal calls (included by the Vulkan wrapper in a diagnostic build).
+
 - **2026-12-30 00:30, GPS works (service `phone/gps/gps-mi9.c`, not started by launchd on the phone yet).** The receiver sits in the modem that Wi-Fi already runs: QMI LOC, service 0x10 instance 2, over wland's `/var/run/hot-qrtr.sock`. No SIM registration or online mode needed (DMS mode stayed 5). Observed at a window: first satellite within a minute, first position 204 s after a cold start, then 10-12 satellites and 5-20 m; later starts had a position after 1 s, though another session had kept the engine warm. Fixes go to locationd through `CLSimulationManager` (entitlement `com.apple.locationd.simulation`; delivery behaviour 0, repeat 1, append + flush per fix, no clear in between or apps stop getting updates). Maps shows the blue dot; the map itself is still black. The engine runs only while `CLGetStatusBarIconState()` is 2 (arrow in the status bar) and 20 s after; `+activeLocationClientsWithInfo` always returned nil here. Location clients without the arrow therefore get no GPS. Apps see the fixes as simulated ones.
   - Twice the service did not react to the arrow (cause not found); the next 5 of 5 starts and the final build did. It now logs `wanted, but wland does not answer` when the socket is the reason.
   - `tools/podpisz.py` signs a Mach-O ad hoc with entitlements (XML + DER) on Linux. Image mios40 (built, not flashed) = mios39 + Wi-Fi level + this service.
@@ -152,7 +159,7 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   (mask 3: the app's Metal layer and the rest) and swaps them separately; this display driver shows one. The wrapper now calls iOS's own
   `-[CAWindowServerDisplay setAllowsDisplayCompositing:NO]` in backboardd, so everything is composited into one layer. Title, grid and bars are right,
   flicking pages 46 frames/s with and without it. Off: `/private/var/local/bez-jednej-warstwy`.
-- **Seen on `mios33`**: touch controller without ghost fingers, Settings, Safari and Maps' panel draw (Maps' map was black; cause unknown); one abort of
+- **Seen on `mios33`**: touch controller without ghost fingers, Settings, Safari and Maps' panel draw (Maps' map was black; fixed 2026-12-30: resolve target dropped); one abort of
   `mediaplaybackd` not seen in the `mios32` log, unexplained; `fileproviderd` still aborts at each launch of Photos.
 - **Interface stuck once in Photos on `mios32`.** Once (after about 25 launches in 13 minutes, each killing the app before) the interface kept showing two old
   frames in turn, with the status bar 13 minutes behind and gestures without effect; restarting backboardd cured it. Cause unknown.
