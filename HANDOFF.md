@@ -5,6 +5,20 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+### XIAOMI MI 9 (`cepheus`): WHAT LIMITS APP OPENING, BARRIER BUFFERS SKIPPED (live on `mios36`, 2026-12-29)
+- **Measured (opening and closing Settings)**: about 49-50 fps over the whole gesture; the first 6-8 frames of an opening take 20-28 ms, later ones
+  17-20 ms. A long frame has about 17 render passes and 12 full-screen ones; full-screen passes are over 90 % of the GPU pass time and all use GMEM.
+- **Not the cause**: GMEM load and store (an almost empty full-screen pass takes 0.16-0.2 ms; one with 33 draws on average takes 1.66 ms), the number
+  of pixels alone (correlation with frame length 0.16), clocks (GPU at 675 MHz), heat.
+- **Changed**: `phone/metal2/bridge/metal2vulkan-cepheus-skip-boundary-barriers.patch`. The runtime put a command buffer with only a barrier before
+  every encoder. Turnip cleans the colour and depth caches at the end of each command buffer and invalidates the shader caches and waits for idle at
+  the start of the next, so barriers without shader writes, CP reads or host access on the source side are left out (99.98 % of them here).
+  `/private/var/local/z-barierami` brings them back within 512 barriers; counts in `bariery.log`.
+- **Effect: small, close to the noise.** Two interleaved runs, without / with the barrier buffers: 50.3 / 49.0 and 49.8 / 49.4 fps; frames over 28 ms
+  12.1 / 16.8 % and 14.3 / 15.0 %. The estimate of 3-4 ms per frame from lone submissions did not hold for whole frames.
+- **Left**: fewer full-screen passes per frame (CoreAnimation splits the frame around every backdrop) or less CPU work per pass.
+- **Tools**: `phone/turnip-wrapper/bariery-ab.sh`, `os-czasu.sh`, `os-klatek.py`, `slad-os.py`.
+
 ### XIAOMI MI 9 (`cepheus`): LESS POWER AND HEAT WHILE NOTHING MOVES (image `mios36`, 2026-12-29)
 - **Before (measured, on battery, screen on, nothing touched)**: about 844 mA (3.2 W), SoC sensors up to 63 C; 80 C while swiping. The CPU clocks did
   not drop at 77 C and page swiping stayed at 59.7 fps, so heat was not what made frames late. Reasons found: MC0/SH0 voted to the top for good,

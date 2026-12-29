@@ -1,0 +1,89 @@
+diff -ru a/crates/metal2vulkan-runtime/src/command_buffer/submit.rs b/crates/metal2vulkan-runtime/src/command_buffer/submit.rs
+--- a/crates/metal2vulkan-runtime/src/command_buffer/submit.rs	2026-12-29 20:42:14.957467506 +0100
++++ b/crates/metal2vulkan-runtime/src/command_buffer/submit.rs	2026-12-29 20:42:14.959374306 +0100
+@@ -114,6 +114,33 @@
+     logs: Vec<Arc<Replay>>,
+ }
+ 
++/// Whether `globals`, between two encoders of a batch, is what Turnip does at every boundary of
++/// `VkCommandBuffer`s anyway ([`Barrier::is_a_turnip_boundary`]): a command buffer for the barrier
++/// alone then only adds a second boundary, about 0.09 ms of GPU time on an Adreno 640. On iOS only;
++/// `/private/var/local/z-barierami` keeps them all (looked for every 512th time).
++fn boundary_does(globals: &[Barrier]) -> bool {
++    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
++    static KEEP: AtomicBool = AtomicBool::new(false);
++    static ASKED: AtomicU32 = AtomicU32::new(0);
++    static DONE: AtomicU32 = AtomicU32::new(0);
++    if !cfg!(target_os = "ios") || globals.is_empty() {
++        return false;
++    }
++    let asked = ASKED.fetch_add(1, Relaxed);
++    if asked % 512 == 0 {
++        KEEP.store(std::path::Path::new("/private/var/local/z-barierami").exists(), Relaxed);
++        if asked % 8192 == 0 {
++            let line = format!("{} z {}, ostatnia {:?}\n", DONE.load(Relaxed), asked, globals);
++            let _ = std::fs::write("/private/var/local/bariery.log", line);
++        }
++    }
++    let does = globals.iter().all(|barrier| barrier.is_a_turnip_boundary());
++    if does {
++        DONE.fetch_add(1, Relaxed);
++    }
++    does && !KEEP.load(Relaxed)
++}
++
+ impl Submission {
+     /// Whether the submitting thread runs its command buffer's submission handlers
+     /// ([`CommandBufferShared::run_submission_handlers`]) once it holds no lock: its transition
+@@ -321,7 +348,11 @@
+             work.push(self.record_barriers(&mut state, &globals, &entries, stamps)?);
+         }
+         for (offset, barrier) in barriers.iter().enumerate() {
+-            let globals: Vec<Barrier> = lead.take().into_iter().chain(*barrier).collect();
++            let first = lead.is_some();
++            let mut globals: Vec<Barrier> = lead.take().into_iter().chain(*barrier).collect();
++            if !first && start_stamp.is_none() && boundary_does(&globals) {
++                globals.clear();
++            }
+             if !globals.is_empty() {
+                 let stamps = Stamps {
+                     start: start_stamp.take(),
+diff -ru a/crates/metal2vulkan-runtime/src/tracker.rs b/crates/metal2vulkan-runtime/src/tracker.rs
+--- a/crates/metal2vulkan-runtime/src/tracker.rs	2026-12-29 20:42:14.956628521 +0100
++++ b/crates/metal2vulkan-runtime/src/tracker.rs	2026-12-29 20:42:14.958462835 +0100
+@@ -389,6 +389,35 @@
+         }
+     }
+ 
++    /// Whether Turnip's boundary between two `VkCommandBuffer`s of a submission already does all
++    /// of the barrier. `tu_EndCommandBuffer` always cleans the colour and depth caches, which
++    /// attachments and transfers write through, and `tu_init_hw`, at the start of the next one,
++    /// invalidates the shader caches and waits for idle. Shader writes, and reads by the command
++    /// processor or the host, need the barrier's own flushes.
++    pub(super) fn is_a_turnip_boundary(self) -> bool {
++        const SRC: vk::AccessFlags2 = vk::AccessFlags2::from_raw(
++            vk::AccessFlags2::COLOR_ATTACHMENT_READ.as_raw()
++                | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE.as_raw()
++                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ.as_raw()
++                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE.as_raw()
++                | vk::AccessFlags2::TRANSFER_READ.as_raw()
++                | vk::AccessFlags2::TRANSFER_WRITE.as_raw()
++                | vk::AccessFlags2::INDEX_READ.as_raw()
++                | vk::AccessFlags2::VERTEX_ATTRIBUTE_READ.as_raw()
++                | vk::AccessFlags2::UNIFORM_READ.as_raw()
++                | vk::AccessFlags2::INPUT_ATTACHMENT_READ.as_raw()
++                | vk::AccessFlags2::SHADER_READ.as_raw()
++                | vk::AccessFlags2::SHADER_SAMPLED_READ.as_raw()
++                | vk::AccessFlags2::SHADER_STORAGE_READ.as_raw(),
++        );
++        const DST: vk::AccessFlags2 = vk::AccessFlags2::from_raw(
++            SRC.as_raw()
++                | vk::AccessFlags2::SHADER_WRITE.as_raw()
++                | vk::AccessFlags2::SHADER_STORAGE_WRITE.as_raw(),
++        );
++        SRC.contains(self.src.access) && DST.contains(self.dst.access)
++    }
++
+     fn add(&mut self, src: Access, dst: Access) {
+         self.src = self.src.union(src);
+         self.dst = self.dst.union(dst);
