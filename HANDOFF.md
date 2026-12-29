@@ -53,7 +53,12 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 - **GPU memory (`mios20`)**: with the 1336 MB pool full, `backboardd` and `com.apple.WebKit.GPU` were refused thousands of times and Safari drew black
   pages. `mkadt.py --gpu-high` keeps the top 512 MB of RAM (0x1dcc00000) from XNU and `tools/cepheus_pool.c` gives them to the pool (1848 MB). After the
   start: no refusals, wp.pl draws. hotdiag's pool numbers do not count the added ranges. Behaviour over hours is not known.
-- **Battery**: iOS shows a made-up 100% (`rmxbattery=0`). `phone/tools/cepheus-battery.c` reads the PM8150B gauge through `/dev/pmem` (reads only; the keys
+- **Battery**: real since `mios31` (`tools/cepheus_battery.c`, injected with the touch driver; `rmxbattery=0` stays). A kernel thread reads the
+  PM8150B gauge and charger every 2 s (SPMI observer, reads only) and feeds `SweetBatteryReport()`: percentage (Android's formula), voltage,
+  current, cable, charging, temperature (`0x4288`, whole degrees C). Seen: status bar, Control Center and the battery widget show the gauge's 53 %, TWRP
+  had said 53 % minutes before; `ioreg` has the rest. Age comes from boot-args (`cepfcc=` mAh, `cepcyc=` cycles, read in TWRP from `bms/`).
+  `noidle=1` keeps iOS from system sleep, which it may want on battery; whether the port could wake was not tried. Not tried: a full charge, an
+  empty battery, a long time without cable. From user space: `phone/tools/cepheus-battery.c` (reads; the keys
   driver shares the SPMI observer, so an answer counts only if the command register still holds our command). First readings: 59%, and on a PC port
   (SDP, 500 mA limit) the battery still LOSES 0.3 to 1.3 A. A wall charger has not been tried under iOS.
 - **Smoothness (`mios21`, measured on the phone, home screen dragged without a pause)**: `phone/turnip-wrapper/` is installed as
@@ -189,7 +194,7 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 - **Touch**: after Android or TWRP the chip reports ghost fingers and then goes silent. Working order: power the phone fully off, then enter
   fastboot with the keys. `touch_off_ms=2000` was in the same boots, so whether the power-off alone is enough is unknown.
 - **GPU pool**: `ios6` ran out of it; 392 MB of idle RAM below 4 GB are added now (`gpoolextra=0` turns that off). The "peak" log lines are wrong with it.
-- **Open**: long-term stability, smoothness, sound, charging and battery level (the 100 % shown is not a reading), blank App Store icon, PosterBoard, modem, camera.
+- **Open**: long-term stability, smoothness, sound, charging, blank App Store icon, PosterBoard, modem, camera.
 
 ### `IOS-26-Hot` 6-FIX SPEED, STABILITY & KEYCHAIN PACKAGE VERIFIED ON RMX1931 (`hot0151d`, kernel `0151`, 2026-10-29)
 - **Kernel**: Untouched GitHub Actions CI artifact from `xnu.yml` run `40771498371` (`37dd646`, kernel `0151`), saved at `work/boot/kernel-26-0151` (`xnu-12377.121.6`).

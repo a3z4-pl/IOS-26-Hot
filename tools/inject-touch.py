@@ -88,11 +88,13 @@ def main():
     assert source.count(entry_line) == 1
     pool = open(os.path.join(HERE, 'cepheus_pool.c')).read()
     head, tail = source.split(entry_line)
-    tail = tail.replace('\tPE_parse_boot_argn("ceptouch"', '\tcepheus_pool_init();\n\tPE_parse_boot_argn("ceptouch"', 1)
-    assert 'cepheus_pool_init();' in tail
+    tail = tail.replace('\tPE_parse_boot_argn("ceptouch"', '\tcepheus_pool_init();\n\tcepheus_battery_init();\n\tPE_parse_boot_argn("ceptouch"', 1)
+    assert 'cepheus_battery_init();' in tail
     # and frames without tearing (cepheus_flip.c); --no-flip leaves them out
     flip = '' if '--no-flip' in sys.argv else open(os.path.join(HERE, 'cepheus_flip.c')).read()
-    source = head + pool + flip + entry_line + tail
+    # and the real battery percentage (cepheus_battery.c)
+    battery = open(os.path.join(HERE, 'cepheus_battery.c')).read()
+    source = head + pool + flip + battery + entry_line + tail
     K, D = MachO(open(kernel, 'rb').read()), compile_driver(source)
     ksym = {}
     for name, t, _, v in K.sym:
