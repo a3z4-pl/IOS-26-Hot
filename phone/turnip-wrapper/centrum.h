@@ -66,6 +66,7 @@ static void n_okno(ob w, ob c) { c_n[5]++; if (bez('k')) { o_okno(w, c); return;
 #include "karty.h"
 #include "glosnosc.h"
 #include "szukaj.h"
+#include "zlap.h"
 __attribute__((constructor)) static void centrum_start(void)
 {
 	int szuk = !strcmp(getprogname(), "Spotlight"); if (!szuk && strcmp(getprogname(), "SpringBoard")) return;
@@ -76,7 +77,7 @@ __attribute__((constructor)) static void centrum_start(void)
 	s_bounds = c_sel("bounds"); s_super = c_sel("superview"); s_trans = c_sel("setTransform:"); s_frame = c_sel("setFrame:"); s_alpha = c_sel("setAlpha:"); s_hid = c_sel("setHidden:"); s_ishid = c_sel("isHidden"); s_key = c_sel("isKeyWindow"); s_frame_g = c_sel("frame");
 	if (szuk) { podepnij("SPUITextField", "selectAll:", (ob)n_zazn, &o_zazn); c_log("szukaj: start"); return; }
 	if (!c_kl("SBControlCenterWindow")) { c_log("brak okna Centrum"); return; }
-	karty();
+	karty(); zlap();
 	podepnij("MTMaterialLayer", "setScale:", (ob)n_ska, &o_ska);
 	podepnij("CCUIStatusBar", "initWithFrame:screen:", (ob)n_pas, &o_pas);
 	podepnij("STUIStatusBar_Wrapper", "_initWithFrame:showForegroundView:wantsServer:inProcessStateProvider:", (ob)n_wew, &o_wew);
