@@ -155,6 +155,8 @@ static void VKAPI_CALL m_cib2(VkCommandBuffer c, const VkCopyImageToBufferInfo2 
 #include "profil.h"
 #include "strony.h"
 #include "limity.h"
+#include "zajete.h"
+#include "warstwa.h"
 #include "centrum.h"
 #include "oddawanie.h"
 /*
@@ -229,6 +231,7 @@ static void VKAPI_CALL m_cbi2(VkCommandBuffer c, const VkCopyBufferToImageInfo2 
 static PFN_vkVoidFunction podmien(const char *n, PFN_vkVoidFunction f)
 {
 	if (!f) return f;
+	zaj_start(); wa_start();
 	if (pomijaj) {
 		P("vkAllocateMemory", r_am, m_am) P("vkFreeMemory", r_fm, m_fm) P("vkMapMemory", r_mm, m_mm) P2("vkMapMemory2", "KHR", r_mm2, m_mm2) P("vkUnmapMemory", r_um, m_um) P2("vkUnmapMemory2", "KHR", r_um2, m_um2)
 		P("vkBindBufferMemory", r_bbm, m_bbm) P2("vkBindBufferMemory2", "KHR", r_bbm2, m_bbm2) P("vkDestroyBuffer", r_db, m_db) P("vkCreateImage", r_ci, m_ci) P("vkDestroyImage", r_dim, m_dim)
