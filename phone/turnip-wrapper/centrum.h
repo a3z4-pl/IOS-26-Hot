@@ -28,9 +28,11 @@ static void podepnij(const char *kl, const char *m, ob nowa, void *gdzie)
 	*(ob *)gdzie = c_imp(t); __atomic_thread_fence(__ATOMIC_SEQ_CST); if (!c_dod(k, s, nowa, c_typ(t))) c_ust(t, nowa);	/* metoda odziedziczona: tylko dla tej klasy */
 }
 /* t */
+#include "drzewo.h"
 static void (*o_ska)(ob, ob, double);
 static void n_ska(ob l, ob c, double v)
 {
+	d_sprawdz();
 	if (v > .25) { prost r = ((prost (*)(ob, ob))c_msg)(l, s_bounds); if (r.w >= 370 && r.h >= 700 && !bez('t')) { v = .25; c_n[0]++; } }
 	o_ska(l, c, v);
 }
@@ -55,7 +57,6 @@ static ob n_wew(ob s, ob c, prost f, int a, int b, ob p)
 	ob r = o_wew(s, c, f, a & 255, b & 255, p); if (moj) trzymaj(&k_wew, r); return r;
 }
 static void (*o_tryb)(ob, ob, ul, long); static void n_tryb(ob s, ob c, ul m, long o) { if (m) c_kier = o; o_tryb(s, c, m, o); }
-#include "drzewo.h"
 #include "lekkie.h"
 static ob (*o_poc)(ob, ob, int, int); static ob n_poc(ob s, ob c, int a, int i) { c_poz++; ob r = o_poc(s, c, a & 255, i & 255); c_poz--; c_log("otwarcie"); drzewo(s); lekkie(s); return r; }
 /* k */
@@ -79,5 +80,7 @@ __attribute__((constructor)) static void centrum_start(void)
 	podepnij("SBControlCenterWindow", "makeKeyAndVisible", (ob)n_okno, &o_okno);
 	podepnij("_TtC5UIKitP33_ACD4A08F4BE9D00246F2A9C24A80CA8817UISDFBackdropView", "layoutSubviews", (ob)n_ukl1, &o_ukl1);
 	podepnij("UIKit.UISDFView", "layoutSubviews", (ob)n_ukl2, &o_ukl2);
+	podepnij("SBHLibraryCategoryPodIconListView", "layoutSubviews", (ob)n_kat, &o_kat);
+	podepnij("SBHSearchTextField", "layoutSubviews", (ob)n_pole, &o_pole);
 	c_log("start");
 }

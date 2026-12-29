@@ -142,7 +142,7 @@ def node(name, props=(), children=()):
     return n
 
 
-def build(seed=None, qemu=False, highmem=False, d22ap=False, canvas_height=2436, baseband=False,
+def build(seed=None, qemu=False, highmem=False, d22ap=False, canvas_height=2436, canvas_width=1125, canvas_scale=3, baseband=False,
           one_cpu=False):
     """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     phys_base, mem_size = (HIGH_PHYS_BASE, HIGH_MEM_SIZE) if highmem else (PHYS_BASE, MEM_SIZE)
@@ -183,7 +183,7 @@ def build(seed=None, qemu=False, highmem=False, d22ap=False, canvas_height=2436,
         # from /chosen, the pixel size from IOMobileFramebuffer. Scale 0 makes
         # SpringBoard's FBSDisplayMode "infxinf@0x" invalid. Both D22AP (iPhone X)
         # and D421AP (iPhone 11 Pro) use a 1125x2436 @3x Super Retina canvas.
-        ('display-scale', u32(3)),
+        ('display-scale', u32(canvas_scale)),
         # XNU derives IOPlatformUUID (gethostuuid) from these on arm; without
         # them CFPreferences cannot use kCFPreferencesCurrentHost (no ByHost
         # files), so e.g. DataMigration never records LastSystemVersion and
@@ -310,7 +310,7 @@ def build(seed=None, qemu=False, highmem=False, d22ap=False, canvas_height=2436,
             ph(),
             ('device_type', cstr('display-subsystem')),
             ('compatible', cstr('sweet,display')),
-            ('canvas-width', u32(1125)),
+            ('canvas-width', u32(canvas_width)),
             ('canvas-height', u32(canvas_height)),
         ])])
 
@@ -405,20 +405,29 @@ def build(seed=None, qemu=False, highmem=False, d22ap=False, canvas_height=2436,
 
 
 if __name__ == '__main__':
-    canvas_h = 2436
+    canvas_w, canvas_h, scale = 1125, 2436, 3
     for idx, arg in enumerate(sys.argv[1:], 1):
         if arg == '--canvas-height' and idx + 1 < len(sys.argv):
             canvas_h = int(sys.argv[idx + 1])
         elif arg.startswith('--canvas-height='):
             canvas_h = int(arg.split('=', 1)[1])
+        elif arg.startswith('--canvas='):   # --canvas=828x1792@2: the screen of the iPhone 11
+            canvas_w, canvas_h, scale = map(int, arg.split('=', 1)[1].replace('@', 'x').split('x'))
     root = build(
         qemu='--qemu' in sys.argv,
         highmem='--highmem' in sys.argv,
         d22ap='--d22ap' in sys.argv,
-        canvas_height=canvas_h,
+        canvas_height=canvas_h, canvas_width=canvas_w, canvas_scale=scale,
         baseband='--baseband' in sys.argv,
         one_cpu='--one-cpu' in sys.argv,
     )
+    if scale != 3:      # the artwork class MobileGestalt answers from /product
+        want = {'artwork-scale-factor': u32(scale), 'artwork-device-subtype': u32(canvas_h)}
+        for n in root.children:
+            for i, p in enumerate(n.props):
+                if p[0] in want and len(p[-1]) == 4:
+                    n.props[i] = (*p[:-1], want.pop(p[0]))
+        assert not want, f'/product has no {list(want)}'
     blob = adt.serialize(root)
     open(sys.argv[1], 'wb').write(blob)
     if '--dump' in sys.argv:

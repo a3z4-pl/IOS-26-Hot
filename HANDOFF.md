@@ -83,6 +83,14 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   The fill is a layer of its own below the glass: set on the view's layer, its corner radius was gone minutes later while the fill stayed (square tiles).
   The letters in `/private/var/local/lekkie-szklo` pick the parts at the next opening, `-` = full glass. Earlier Control Center numbers in this file were
   taken with a drag that pages on to the media page (one tile), so do not compare them with these.
+- **Light App Library and an optional 828x1792 screen (2026-12-29; library live on the phone, both in images not booted yet: `mios28`, `mios28-828`).**
+  Observed: dragging the App Library with its glass 36-39 fps (75-112 of ~190 frames over 25 ms), with `lekkie.h`'s flat tiles ~54 fps
+  (1-2 over 25 ms); backboardd's thread 21 -> 14 ms a frame. The category tiles and the search field get a translucent fill with a thin rim, the
+  dock and the home screen keep their glass. Off: `/private/var/local/pelna-biblioteka` (read at SpringBoard's start).
+  Observed: taking effects out of search (icon blur, glass, rims, backdrop) does not make it faster (44-47 against 47-48 fps), not kept.
+  `tools/set-logical-size.py` + `mkadt.py --canvas=828x1792@2`: iOS draws the iPhone 11's screen, 46% fewer pixels, and the GPU present scales it.
+  The overlay removes MobileGestalt's cache, which remembers the old screen. Guess, not yet seen: GPU-bound scenes gain, text is softer, and @2x
+  artwork missing from the iPhone12,3 image falls back to @3x. Way back: boot `mios28`.
 - **Replay thread and early submission in the Metal bridge (`phone/metal2/bridge/NativeMetalObjects.rs`, live on the phone 2026-12-29, in `mios26`, not booted
   yet)**: backboardd's encoder calls are recorded and a thread of the bridge replays them into metal2vulkan and commits, at the caller's scheduling; idea from
   Project Relish (relish-gpu README, builds 340-389), code written here. A frame is also submitted in parts: a split between encoders after 6 passes and 5 ms.

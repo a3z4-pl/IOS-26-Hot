@@ -767,6 +767,7 @@ def main():
     if missing_keep:
         raise RuntimeError(f'refusing to build overlay: required LaunchDaemons missing: {missing_keep}')
 
+    wp_class = '414w-896h@2x~iphone' if args.wallpaper_size == '828x1792' else '375w-812h@3x~iphone'
     wp_assets = None
     wp_defaults = {}
     if args.wallpaper:
@@ -799,7 +800,7 @@ def main():
             'family': 'iOS 17',
             'fullSizeImageFileName': 'Wallpaper.png',
             'identifier': 7565,
-            'logicalScreenClass': '375w-812h@3x~iphone',
+            'logicalScreenClass': wp_class,
             'name': 'Default',
             'thumbnailImageFileName': 'Thumbnail.png',
             'type': 'Still',
@@ -989,7 +990,7 @@ def main():
             _, _, _, _, full_png, thumb_png, full_cpb, thumb_cpb, wp_bundle_plist = wp_assets
             wp_bundle_dir = (
                 'Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection/'
-                'Wallpapers/7565.iOS_17-375w-812h@3x~iphone.wallpaper'
+                f'Wallpapers/7565.iOS_17-{wp_class}.wallpaper'
             )
             add_ustar_dir(tf, wp_bundle_dir, mode=0o755, uid=0, gid=0)
             add_ustar_bytes(tf, f'{wp_bundle_dir}/Wallpaper.png', full_png, mode=0o644, uid=0, gid=0)
