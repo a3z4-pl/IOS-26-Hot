@@ -1,0 +1,188 @@
+diff -ru a/crates/metal2vulkan-runtime/src/blit_texture.rs b/crates/metal2vulkan-runtime/src/blit_texture.rs
+--- a/crates/metal2vulkan-runtime/src/blit_texture.rs	2026-12-29 18:33:53.323846331 +0100
++++ b/crates/metal2vulkan-runtime/src/blit_texture.rs	2026-12-29 18:33:53.325720390 +0100
+@@ -1725,7 +1725,20 @@
+         // Metal's filter, computed (`mipmap_filter.rs`), where the device runs it; no blit, so
+         // no check. An extended-range format, which no blit filters, is refused without it.
+         let own_format = texture.record().pixel_format == texture.image_plan()?.pixel_format;
+-        if own_format && self.filter_mipmaps(texture, &facts, read(), write())? {
++        // This port: a large 2D texture's chain by the device's blits, unchecked. The filter's
++        // kernels give Metal's bits but take an Adreno 640 27 ms for a screen, which Core
++        // Animation asks for in every frame of a blur; the blits take under 2 ms and differ by
++        // rounding.
++        let quick = blits.is_ok()
++            && own_format
++            && !not_implemented(texture.record().pixel_format)
++            && texture.record().texture_type == TextureType::Type2D
++            && {
++                let [w, h, _] = texture.record().extent();
++                u64::from(w) * u64::from(h) > 256 * 256
++            }
++            && !std::path::Path::new("/private/var/local/bez-szybkich-mipmap").exists();
++        if !quick && own_format && self.filter_mipmaps(texture, &facts, read(), write())? {
+             return Ok(());
+         }
+         if not_implemented(texture.record().pixel_format) {
+@@ -1739,7 +1752,7 @@
+         if one_dimensional || !own_format {
+             return Err(gap());
+         }
+-        if !device.mipmaps_accepted(texture)? {
++        if !quick && !device.mipmaps_accepted(texture)? {
+             return Err(gap());
+         }
+         let (image, aspects) = (texture.raw_image()?, texture_aspects(texture.image_plan()?));
+diff -ru a/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs b/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs
+--- a/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs	2026-12-29 18:33:53.324768463 +0100
++++ b/crates/metal2vulkan-runtime/src/texture/ycbcr_image.rs	2026-12-29 18:33:53.326684120 +0100
+@@ -170,7 +170,8 @@
+             usage: ImageUsageFlags::STORAGE,
+         })?;
+         let (raw, at) = texels.buffer.at(span.start);
+-        let conversion = YCbCrConversion::new(self, (planes, span.clone()), at, view)?;
++        let conversion = YCbCrConversion::new(self, (planes, span.clone()), at, view)?
++            .watching(texels.buffer.contents());
+         let (bytes, tracked) = texels.buffer.tracked(span);
+         let copies = ShadowCopies {
+             source: ShadowSource::Converted {
+diff -ru a/crates/metal2vulkan-runtime/src/ycbcr.rs b/crates/metal2vulkan-runtime/src/ycbcr.rs
+--- a/crates/metal2vulkan-runtime/src/ycbcr.rs	2026-12-29 18:33:53.323774336 +0100
++++ b/crates/metal2vulkan-runtime/src/ycbcr.rs	2026-12-29 18:33:53.325639989 +0100
+@@ -126,6 +126,7 @@
+ //!   textures through handles reads its sampler from memory and is refused where it can reach the
+ //!   texture (`MappedTextureSampling`, as the texture's address-mode map is).
+ 
++use super::device::lock;
+ use super::buffer::Buffer;
+ use super::error::{internal, Error};
+ use super::owned_kernel::{OwnedKernel, OwnedModule, OwnedSet, OwnedSets};
+@@ -420,9 +421,108 @@
+     kernel: OwnedKernel,
+     sets: OwnedSets,
+     groups: [u32; 2],
++    /// The planes' bytes as the CPU reads them, where the buffer has them, and what the last
++    /// conversions found there ([`Watch`]).
++    watch: Option<std::sync::Mutex<Watch>>,
++}
++
++/// Whether a conversion would write what the image already holds: the bytes' checksum at every
++/// use. An app's snapshot in the switcher is such a texture, sampled in every frame and never
++/// changed, and converting it is 9 ms of an Adreno 640's time for each card.
++struct Watch {
++    /// The first byte's address and the bytes' count.
++    bytes: (usize, usize),
++    sum: u64,
++    /// How many uses in a row found `sum`.
++    same: u32,
++    converted: std::time::Instant,
++}
++
++impl Watch {
++    /// Uses that must find the same bytes before one is left out.
++    const SETTLED: u32 = 3;
++    /// A texture converts again after this long whatever its bytes: a write of another process's
++    /// GPU that lands after the check is seen at the next one.
++    const AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
++    /// Larger planes are a video's, which change with every frame.
++    const MOST: usize = 8 << 20;
++
++    /// A checksum of the bytes, 32 at a time.
++    ///
++    /// # Safety
++    ///
++    /// The buffer the bytes lie in is live.
++    unsafe fn sum(&self) -> u64 {
++        const M: u64 = 0x9E37_79B9_7F4A_7C15;
++        let (at, len) = self.bytes;
++        let mut lanes = [1u64, 2, 3, 4];
++        let words = len / 8;
++        let first = at as *const u64;
++        let mut i = 0;
++        while i + 4 <= words {
++            for (k, lane) in lanes.iter_mut().enumerate() {
++                // SAFETY: inside the bytes, which the caller keeps live; the GPU or another
++                // process may write them, so the read is volatile and unaligned-safe by `watch`.
++                let word = unsafe { first.add(i + k).read_volatile() };
++                *lane = (*lane ^ word).wrapping_mul(M).rotate_left(29);
++            }
++            i += 4;
++        }
++        let mut tail = 0u64;
++        for j in i * 8..len {
++            // SAFETY: as above.
++            let byte = unsafe { (at as *const u8).add(j).read_volatile() };
++            tail = (tail ^ u64::from(byte)).wrapping_mul(M);
++        }
++        lanes
++            .iter()
++            .fold(tail, |all, lane| (all ^ lane).wrapping_mul(M).rotate_left(31))
++    }
++
++    /// Note one use, and whether its conversion can be left out.
++    ///
++    /// # Safety
++    ///
++    /// As [`Watch::sum`].
++    unsafe fn settled(&mut self) -> bool {
++        // SAFETY: the caller's contract.
++        let sum = unsafe { self.sum() };
++        self.same = if sum == self.sum {
++            self.same.saturating_add(1)
++        } else {
++            0
++        };
++        self.sum = sum;
++        if self.same >= Self::SETTLED
++            && self.converted.elapsed() < Self::AGAIN
++            && !std::path::Path::new("/private/var/local/bez-pamieci-ycbcr").exists()
++        {
++            return true;
++        }
++        self.converted = std::time::Instant::now();
++        false
++    }
+ }
+ 
+ impl YCbCrConversion {
++    /// Watch the planes' bytes, `contents` the CPU address of their buffer's first byte.
++    pub(super) fn watching(mut self, contents: Option<std::ptr::NonNull<u8>>) -> YCbCrConversion {
++        let range = &self.source.1;
++        let len = (range.end - range.start) as usize;
++        self.watch = contents
++            .map(|first| first.as_ptr() as usize + range.start as usize)
++            .filter(|at| at % 8 == 0 && len <= Watch::MOST)
++            .map(|at| {
++                std::sync::Mutex::new(Watch {
++                    bytes: (at, len),
++                    sum: 0,
++                    same: 0,
++                    converted: std::time::Instant::now(),
++                })
++            });
++        self
++    }
++
+     /// The conversion of `planes`, whose bytes lie in `bytes` of their buffer, at `at` of its
+     /// `VkBuffer`, into `view`, a storage view of the texture's image, on `device`. Refused as
+     /// `new_buffer` refuses the staging buffer and as the kernel's objects are refused.
+@@ -482,6 +582,7 @@
+             kernel,
+             sets,
+             groups,
++            watch: None,
+         })
+     }
+ 
+@@ -544,6 +645,12 @@
+         command_buffer: vk::CommandBuffer,
+         source: vk::Buffer,
+     ) {
++        if let Some(watch) = &self.watch {
++            // SAFETY: the texture holds the buffer, and a command that converts holds the texture.
++            if unsafe { lock(watch).settled() } {
++                return;
++            }
++        }
+         let staging = self.staging.at(0).0;
+         // SAFETY: the caller's contract; the shape and the copy lie in the staging buffer and
+         // the copy in `source` (checked when the texture was made), and the set binds them.

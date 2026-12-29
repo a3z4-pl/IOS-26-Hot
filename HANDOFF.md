@@ -176,6 +176,16 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   `tools/set-logical-size.py` + `mkadt.py --canvas=828x1792@2`: iOS draws the iPhone 11's screen, 46% fewer pixels, and the GPU present scales it.
   The overlay removes MobileGestalt's cache, which remembers the old screen. Guess, not yet seen: GPU-bound scenes gain, text is softer, and @2x
   artwork missing from the iPhone12,3 image falls back to @3x. Way back: boot `mios28`.
+- **App switcher, opening and closing apps (live on the phone 2026-12-29 18:31, in `mios34`, not booted yet)**: per-pass GPU trace (`phone/turnip-wrapper/slad-gest.sh`,
+  `slad-suma.py`) of the switcher: 2.0 of 4.1 s of GPU time converted app snapshots (two-plane YCbCr surfaces) again for every card in every frame, 9 ms a card,
+  18.5 ms full screen. The runtime converts at each use because it cannot tell that the bytes are unchanged. Now it compares a checksum of the bytes and skips after
+  3 equal uses, converting again every 2 s in any case. Second: `generateMipmaps` of a full-screen texture took 27 ms in metal2vulkan's exact-filter kernels; 2D textures
+  over 256x256 now use hardware blits. Patch: `phone/metal2/bridge/metal2vulkan-cepheus-converted-textures-mipmaps.patch` (on 720ef1ce + this port's patches).
+  Same gestures, off -> on: switcher frames over 45 ms 67 -> 21, over 25 ms 85 -> 45, longest GPU submission 58.6 -> 21 ms; opening/closing Settings over 45 ms
+  59 (measured before the change) -> 21, over 25 ms 108 -> 50. Cards looked right in screenshots; blurs with the mipmap change and video not checked yet.
+  Off, at once: `/private/var/local/bez-pamieci-ycbcr`, `/private/var/local/bez-szybkich-mipmap`. Remaining risk: a GPU write by another process can show up to 2 s late.
+  Tried, not kept: Core Animation's non-compute variable blur (`_ca_debug_options+0xdf`): no gain. Sharp home screen behind the switcher: small gain, off
+  by default (`przelacznik.h`, file `ostre-tlo`).
 - **Replay thread and early submission in the Metal bridge (`phone/metal2/bridge/NativeMetalObjects.rs`, live on the phone 2026-12-29, in `mios26`, not booted
   yet)**: backboardd's encoder calls are recorded and a thread of the bridge replays them into metal2vulkan and commits, at the caller's scheduling; idea from
   Project Relish (relish-gpu README, builds 340-389), code written here. A frame is also submitted in parts: a split between encoders after 6 passes and 5 ms.
