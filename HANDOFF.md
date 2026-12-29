@@ -5,12 +5,15 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
-### XIAOMI MI 9 (`cepheus`): LIGHT SENSOR GROUNDWORK, QUIETER `adspd` (built into `mios37`, NOT RUN YET, 2026-12-29)
+### XIAOMI MI 9 (`cepheus`): LIGHT SENSOR PINS HANG THE PHONE, QUIETER `adspd` (image `mios37`, 2026-12-29)
 - **Sensor**: ams TCS3701, I2C 0x39, SSC bus instance 3 (persist registry), behind the SLPI, which iOS does not start. Guess: pins SLPI TLMM 6/7.
 - **`phone/tools/cepheus-swiatlo.c`**: votes `lmx.lvl` and `lcx.lvl`, asks TrustZone for one pin register first, then reads the pins directly and
-  bit-bangs I2C on them. Not run: a refused or unpowered read has no fault handler in `/dev/pmem` and would hang or panic the phone.
+  bit-bangs I2C on them.
+- **Result**: both votes are accepted; TrustZone refuses the pin register (-2) without harm; the first direct read of `0x02b40000` stopped the phone
+  with nothing in the kernel log, and it later restarted into fastboot by itself. Blocked or unclocked, not known which. Do not repeat blindly.
 - **Other way**: boot the SLPI (PAS 12) and talk QMI service 400; it needs FastRPC with a file server and SMMU windows, reported working on mainline.
-- **`adspd`**: with the amplifier off and no call it looks at the rings every 12 ms instead of every 1-4 ms (160 ms are queued). Load not measured yet.
+- **`adspd`**: with the amplifier off and no call it looks at the rings every 12 ms instead of every 1-4 ms (160 ms are queued). Idle load about
+  25 % of a core before, below 1.5 % now. No new underruns in 6 s of silence; 4 during a 1.5 s test tone (not compared with the old build).
 
 ### XIAOMI MI 9 (`cepheus`): WHAT LIMITS APP OPENING, BARRIER BUFFERS SKIPPED (live on `mios36`, 2026-12-29)
 - **Measured (opening and closing Settings)**: about 49-50 fps over the whole gesture; the first 6-8 frames of an opening take 20-28 ms, later ones
