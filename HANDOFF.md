@@ -75,6 +75,13 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   page 2 and the App Library, frames over 25 ms went from 173/187 and 177/188 to 28/283 and 83/219; screenshots differ by 0.06/255 on average. (2) Control Center
   keeps its status bar between openings and its window becomes key 1.2 s later: first changed frame after a fast pull 178, 172 -> 127, 122 ms (7 pulls each).
   Continuous Control Center dragging (about 35 fps) and Spotlight (about 45 fps) did not change. Off switch: `/private/var/local/bez-centrum`.
+- **Lighter glass in Control Center (`phone/turnip-wrapper/lekkie.h`, live on the phone 2026-12-29, in `mios27`, not booted yet)**: a layer dump (`drzewo.h`)
+  shows 14 tiles on the main page, each with its own backdrop capture (`UISDFBackdropView`, filter glassBackground) and two CASDFLayers. In
+  SBControlCenterWindow the glass is replaced by a flat translucent fill and a thin border; the full-screen blur below stays. Dragging the main page, full
+  glass / light: 35.9, 37.8, 36.6, 37.9 / 45.1, 44.1, 47.9 fps, CPU 36-37 / 28-29 ms per frame. Glass at 1/4 resolution or without the rim alone: 38 fps.
+  Also without the blur below: 50, 51 fps, not used (icons show through). The four 67x67 backdrops cannot go: parts of the symbols vanish.
+  The letters in `/private/var/local/lekkie-szklo` pick the parts at the next opening, `-` = full glass. Earlier Control Center numbers in this file were
+  taken with a drag that pages on to the media page (one tile), so do not compare them with these.
 - **Replay thread and early submission in the Metal bridge (`phone/metal2/bridge/NativeMetalObjects.rs`, live on the phone 2026-12-29, in `mios26`, not booted
   yet)**: backboardd's encoder calls are recorded and a thread of the bridge replays them into metal2vulkan and commits, at the caller's scheduling; idea from
   Project Relish (relish-gpu README, builds 340-389), code written here. A frame is also submitted in parts: a split between encoders after 6 passes and 5 ms.

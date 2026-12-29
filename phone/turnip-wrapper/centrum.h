@@ -55,7 +55,9 @@ static ob n_wew(ob s, ob c, prost f, int a, int b, ob p)
 	ob r = o_wew(s, c, f, a & 255, b & 255, p); if (moj) trzymaj(&k_wew, r); return r;
 }
 static void (*o_tryb)(ob, ob, ul, long); static void n_tryb(ob s, ob c, ul m, long o) { if (m) c_kier = o; o_tryb(s, c, m, o); }
-static ob (*o_poc)(ob, ob, int, int); static ob n_poc(ob s, ob c, int a, int i) { c_poz++; ob r = o_poc(s, c, a & 255, i & 255); c_poz--; c_log("otwarcie"); return r; }
+#include "drzewo.h"
+#include "lekkie.h"
+static ob (*o_poc)(ob, ob, int, int); static ob n_poc(ob s, ob c, int a, int i) { c_poz++; ob r = o_poc(s, c, a & 255, i & 255); c_poz--; c_log("otwarcie"); drzewo(s); lekkie(s); return r; }
 /* k */
 static void (*o_okno)(ob, ob);
 static void okno_potem(void *w) { if (!((signed char (*)(ob, ob))c_msg)(w, s_ishid) && !((signed char (*)(ob, ob))c_msg)(w, s_key)) o_okno(w, c_sel("makeKeyAndVisible")); c_rel(w); }
@@ -75,5 +77,7 @@ __attribute__((constructor)) static void centrum_start(void)
 	podepnij("CCUIHeaderPocketView", "setMode:orientationHint:", (ob)n_tryb, &o_tryb);
 	podepnij("CCUIMainViewController", "_beginPresentationAnimated:interactive:", (ob)n_poc, &o_poc);
 	podepnij("SBControlCenterWindow", "makeKeyAndVisible", (ob)n_okno, &o_okno);
+	podepnij("_TtC5UIKitP33_ACD4A08F4BE9D00246F2A9C24A80CA8817UISDFBackdropView", "layoutSubviews", (ob)n_ukl1, &o_ukl1);
+	podepnij("UIKit.UISDFView", "layoutSubviews", (ob)n_ukl2, &o_ukl2);
 	c_log("start");
 }
