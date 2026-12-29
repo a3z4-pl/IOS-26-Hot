@@ -853,7 +853,7 @@ adsp_pas_boot(void)
 		    smp2p_find_in_entry("slave-kernel", &ve) == 0) {
 			uint32_t prev = rd32(ve);
 			if (prev & 2u) {
-#ifdef CEPHEUS	/* the Mi 9 froze at the one restart of the ADSP that was tried: once per boot only */
+#ifdef CEPHEUS	/* a restart never got ready and took the modem (Wi-Fi) down: once per boot only */
 				adsp_log("pas: ADSP already booted in this XNU session (slave-kernel=0x%x), NOT restarting it", prev);
 				snprintf(g_status.last_error, sizeof(g_status.last_error), "ADSP restart needs a reboot");
 				return -1;
