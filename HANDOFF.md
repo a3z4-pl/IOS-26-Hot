@@ -71,12 +71,18 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 - **Sound from iOS (heard by the user on `mios32`, 2026-12-29)**: HotAudio -> `adspd` -> CS35L41, "works", "very good quality", but quiet. In the
   next image (`mios33`, not booted yet): analogue gain 13 dB (was 10), digital -3 dB (was -6), a 250 Hz high-pass in front of the unprotected speaker, and
   `adspd gain N` (0..16). Not explained: `hot-audiotest ring 5000` played about half a second. Volume keys not checked.
-- **Photos, same picture in several tiles (cause found 2026-12-29, kernel fix built, not booted yet)**: `IOSurfaceRootUserClient::trapUseCount()` does
+- **Photos, same picture in several tiles (fixed, confirmed on the phone with `mios33`, 2026-12-29: 5 of 5 launches right)**: `IOSurfaceRootUserClient::trapUseCount()` does
   nothing, so `IOSurfaceIsInUse()` (shared page +0x18) is always 0 and pools hand a surface out while it is still used. Shown on the phone by giving each
   new surface in the Photos process a private copy of that page with a count of 1: 4 of 4 launches had the right tiles; before, most did not.
   Counting only from texture creation was not enough. Fix: `tools/cepheus_use.c`, put in by `inject-touch.py` (traps 0/1, `SweetSurfaceRef::free` in its
   vtable; `cepuse=0` or trap 15 turns it off). It is system-wide: watch for apps that stop drawing because a surface never becomes free.
-- **Still open in Photos**: some launches stay black. Once (after about 25 launches in 13 minutes, each killing the app before) the interface kept showing two old
+- **Photos black behind its bars, grid without bars, or both flickering (fixed live, in `mios34`, not booted yet)**: Core Animation gives the display two layers
+  (mask 3: the app's Metal layer and the rest) and swaps them separately; this display driver shows one. The wrapper now calls iOS's own
+  `-[CAWindowServerDisplay setAllowsDisplayCompositing:NO]` in backboardd, so everything is composited into one layer. Title, grid and bars are right,
+  flicking pages 46 frames/s with and without it. Off: `/private/var/local/bez-jednej-warstwy`.
+- **Seen on `mios33`**: touch controller without ghost fingers, Settings, Safari and Maps' panel draw (Maps' map was black; cause unknown); one abort of
+  `mediaplaybackd` not seen in the `mios32` log, unexplained; `fileproviderd` still aborts at each launch of Photos.
+- **Interface stuck once in Photos on `mios32`.** Once (after about 25 launches in 13 minutes, each killing the app before) the interface kept showing two old
   frames in turn, with the status bar 13 minutes behind and gestures without effect; restarting backboardd cured it. Cause unknown.
 - **Photos (started, 2026-12-29)**: it crashed at launch (`PXCreateContext`): `-[_MTLDevice limits]` is all zeros here because the frontend's
   `initLimits` is empty, so every texture counts as too large and a 1x1 image is scaled to 0x0. `phone/turnip-wrapper/limity.h` fills the texture limits
