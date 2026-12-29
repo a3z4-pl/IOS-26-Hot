@@ -214,6 +214,7 @@ bool     adsp_apr_is_open(void);
 void     adsp_apr_rx(const uint8_t *data, uint32_t len);
 int      adsp_q6_bringup_playback(void);
 void     adsp_q6_tick(void);
+bool adsp_q6_quiet(void);
 void     adsp_q6_play_tone_Start(unsigned duration_ms);
 bool     adsp_q6_tone_active(void);
 void     adsp_q6_teardown(void);

@@ -753,7 +753,7 @@ run_daemon(bool is_auto, bool tone_only, unsigned tone_ms)
 
 	last_status_ms = now_ms();
 	while (!g_stop_requested) {
-		(void)adsp_glink_poll(4);
+		(void)adsp_glink_poll(adsp_q6_quiet() ? 12 : 4);
 		adsp_q6_tick();
 
 		uint64_t cur = now_ms();

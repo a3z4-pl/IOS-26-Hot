@@ -656,7 +656,8 @@ adsp_glink_poll(unsigned wait_ms)
 			break;
 		}
 		uint64_t cur = now_ms();
-		unsigned step = (cur - last_rx_tx_ms < 40ULL) ? 1u : 4u;
+		/* In silence eight 20 ms periods are queued: one look per call is enough */
+		unsigned step = adsp_q6_quiet() ? wait_ms : (cur - last_rx_tx_ms < 40ULL) ? 1u : 4u;
 		if (end - cur < step) {
 			step = (unsigned)(end - cur);
 		}

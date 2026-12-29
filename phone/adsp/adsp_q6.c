@@ -1334,6 +1334,13 @@ adsp_q6_tone_active(void)
 	return tone_frames_left > 0;
 }
 
+/* Streaming silence with the amplifier off and no call */
+bool
+adsp_q6_quiet(void)
+{
+	return g_status.asm_stream_up && !g_status.voice_active && !g_status.amp_enabled;
+}
+
 void
 adsp_q6_tick(void)
 {

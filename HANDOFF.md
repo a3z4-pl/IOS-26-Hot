@@ -5,6 +5,13 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+### XIAOMI MI 9 (`cepheus`): LIGHT SENSOR GROUNDWORK, QUIETER `adspd` (built into `mios37`, NOT RUN YET, 2026-12-29)
+- **Sensor**: ams TCS3701, I2C 0x39, SSC bus instance 3 (persist registry), behind the SLPI, which iOS does not start. Guess: pins SLPI TLMM 6/7.
+- **`phone/tools/cepheus-swiatlo.c`**: votes `lmx.lvl` and `lcx.lvl`, asks TrustZone for one pin register first, then reads the pins directly and
+  bit-bangs I2C on them. Not run: a refused or unpowered read has no fault handler in `/dev/pmem` and would hang or panic the phone.
+- **Other way**: boot the SLPI (PAS 12) and talk QMI service 400; it needs FastRPC with a file server and SMMU windows, reported working on mainline.
+- **`adspd`**: with the amplifier off and no call it looks at the rings every 12 ms instead of every 1-4 ms (160 ms are queued). Load not measured yet.
+
 ### XIAOMI MI 9 (`cepheus`): WHAT LIMITS APP OPENING, BARRIER BUFFERS SKIPPED (live on `mios36`, 2026-12-29)
 - **Measured (opening and closing Settings)**: about 49-50 fps over the whole gesture; the first 6-8 frames of an opening take 20-28 ms, later ones
   17-20 ms. A long frame has about 17 render passes and 12 full-screen ones; full-screen passes are over 90 % of the GPU pass time and all use GMEM.
