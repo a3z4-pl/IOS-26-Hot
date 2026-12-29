@@ -75,6 +75,17 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   page 2 and the App Library, frames over 25 ms went from 173/187 and 177/188 to 28/283 and 83/219; screenshots differ by 0.06/255 on average. (2) Control Center
   keeps its status bar between openings and its window becomes key 1.2 s later: first changed frame after a fast pull 178, 172 -> 127, 122 ms (7 pulls each).
   Continuous Control Center dragging (about 35 fps) and Spotlight (about 45 fps) did not change. Off switch: `/private/var/local/bez-centrum`.
+- **Replay thread and early submission in the Metal bridge (`phone/metal2/bridge/NativeMetalObjects.rs`, live on the phone 2026-12-29, in `mios26`, not booted
+  yet)**: backboardd's encoder calls are recorded and a thread of the bridge replays them into metal2vulkan and commits, at the caller's scheduling; idea from
+  Project Relish (relish-gpu README, builds 340-389), code written here. A frame is also submitted in parts: a split between encoders after 6 passes and 5 ms.
+  Interface restarts in the order on, off, off, on; frames over 45 ms while dragging Control Center 1, 7, 9, 1 (of 180-202); frames over 25 ms 72, 67, 61, 86;
+  App Library over 25 ms 92, 78, 83, 75; home page flicks 2 each time. So: fewer of the longest frames in Control Center, no higher frame rate.
+  Early submission alone did not change the time to the first Control Center frame (124, 126 ms off; 118, 126 on). Settings, Control Center, Spotlight and
+  the home screen looked right in screenshots; no GPU recoveries. "Off" in that comparison switched both parts off, so their shares are not separated.
+  Off switches: `/private/var/local/bez-watku-grafiki` (read at start of backboardd), `/private/var/local/wczesna-grafika` = 0. Errors: `watek-grafiki.log` there.
+- **Control Center frame timeline** (`phone/turnip-wrapper/sledz.h`, `sledz.py`; before the change above): period 26.7 ms, recording 22.7 ms, GPU 19.9 ms, about 60
+  passes, 11 of them full-screen; 42.5 ms from the start of recording to the finished picture.
+- **Tried, not kept**: `TU_DEBUG=nocb,sysmem` for backboardd: App Library 40-43 instead of 37-39 fps, Control Center GPU time slightly higher (20-22 / 19.5-21 ms).
 - **GPU at 675 MHz (`mios24`, started 2026-12-29 11:41)**: `sweetgpufreq=6`. This SM8150 is speed bin 0 (fuse 0x784130), and the OpenELA kernel used on it before
   allows 675 and 770 MHz at the same NOM_L1 level. Clock checked with the CP cycle counter against the 19.2 MHz counter: 585 before, 667-679 now. GPU time
   per frame on the home pages 13-16.6 -> about 8.5 ms. Control Center with glass stays at 30 fps: there the CPU is the limit (about 35 ms per frame).

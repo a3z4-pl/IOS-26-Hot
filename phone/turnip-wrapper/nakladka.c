@@ -211,18 +211,20 @@ static void VKAPI_CALL m_cbi2(VkCommandBuffer c, const VkCopyBufferToImageInfo2 
 	else if (zbedna(q->srcBuffer, q->dstImage, r->bufferOffset, r->bufferRowLength, r->bufferImageHeight, r->imageOffset, r->imageExtent)) return;
 	licznik(); r_cbi2(c, q);
 }
+#include "sledz.h"
+#define P(nazwa, r, m) if (!strcmp(n, nazwa)) { r = (typeof(r))f; return (PFN_vkVoidFunction)m; }
+#define P2(nazwa, kon, r, m) P(nazwa, r, m) P(nazwa kon, r, m)
 static PFN_vkVoidFunction podmien(const char *n, PFN_vkVoidFunction f)
 {
 	if (!f) return f;
 	if (pomijaj) {
-#define P(nazwa, r, m) if (!strcmp(n, nazwa)) { r = (typeof(r))f; return (PFN_vkVoidFunction)m; }
-#define P2(nazwa, kon, r, m) P(nazwa, r, m) P(nazwa kon, r, m)
 		P("vkAllocateMemory", r_am, m_am) P("vkFreeMemory", r_fm, m_fm) P("vkMapMemory", r_mm, m_mm) P2("vkMapMemory2", "KHR", r_mm2, m_mm2) P("vkUnmapMemory", r_um, m_um) P2("vkUnmapMemory2", "KHR", r_um2, m_um2)
 		P("vkBindBufferMemory", r_bbm, m_bbm) P2("vkBindBufferMemory2", "KHR", r_bbm2, m_bbm2) P("vkDestroyBuffer", r_db, m_db) P("vkCreateImage", r_ci, m_ci) P("vkDestroyImage", r_dim, m_dim)
 		P("vkCmdPipelineBarrier", r_pb, m_pb) P2("vkCmdPipelineBarrier2", "KHR", r_pb2, m_pb2) P("vkCmdCopyBufferToImage", r_cbi, m_cbi) P2("vkCmdCopyBufferToImage2", "KHR", r_cbi2, m_cbi2)
 		P("vkCmdCopyImageToBuffer", r_cib, m_cib) P2("vkCmdCopyImageToBuffer2", "KHR", r_cib2, m_cib2)
 		P("vkCmdCopyImage", r_cii, m_cii) P2("vkCmdCopyImage2", "KHR", r_cii2, m_cii2) P("vkCmdBlitImage", r_bl, m_bl) P2("vkCmdBlitImage2", "KHR", r_bl2, m_bl2) P("vkCmdClearColorImage", r_cc, m_cc)
 	}
+	SLEDZ
 	if (!wlaczone) return f;
 	if (!strcmp(n, "vkCreateShaderModule")) { r_mod = (PFN_vkCreateShaderModule)f; return (PFN_vkVoidFunction)m_mod; }
 	if (!strcmp(n, "vkCreateGraphicsPipelines")) { r_gfx = (PFN_vkCreateGraphicsPipelines)f; return (PFN_vkVoidFunction)m_gfx; }

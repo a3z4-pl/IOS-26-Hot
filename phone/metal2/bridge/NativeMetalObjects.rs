@@ -562,7 +562,8 @@ pub extern "C" fn nmb_device_vendor_name(device: *const NmbDevice, out: *mut c_c
 
 // ---- buffers ----
 
-pub struct NmbBuffer(Buffer);
+/// The second field: the caller's pages under a no-copy buffer (address, bytes), which the CPU may have written through its caches.
+pub struct NmbBuffer(Buffer, Pages);
 
 /// # Safety
 /// `bytes` is null or holds `length` bytes.
@@ -578,7 +579,7 @@ pub unsafe extern "C" fn nmb_buffer_new(device: *mut NmbDevice, length: u64, opt
             let bytes = unsafe { std::slice::from_raw_parts(bytes as *const u8, length as usize) };
             device.new_buffer_with_bytes(bytes, options)
         };
-        Ok(boxed(NmbBuffer(buffer.map_err(e("buffer"))?)))
+        Ok(boxed(NmbBuffer(buffer.map_err(e("buffer"))?, None)))
     })
 }
 
@@ -605,7 +606,7 @@ pub unsafe extern "C" fn nmb_buffer_new_no_copy(device: *mut NmbDevice, pointer:
             // SAFETY: as above.
             unsafe { device.0.new_buffer_with_bytes_no_copy(memory, length, modes, None) }
         };
-        Ok(boxed(NmbBuffer(buffer.map_err(e("no-copy buffer"))?)))
+        Ok(boxed(NmbBuffer(buffer.map_err(e("no-copy buffer"))?, Some((pointer as usize, length as usize)))))
     })
 }
 
@@ -716,7 +717,7 @@ pub extern "C" fn nmb_heap_new_buffer(heap: *const NmbHeap, length: u64, options
         let heap = &get(heap)?.0;
         let options = options(options_word)?;
         let buffer = if offset == u64::MAX { heap.new_buffer(length, options) } else { heap.new_buffer_at_offset(length, options, offset) };
-        Ok(boxed(NmbBuffer(buffer.map_err(e("heap buffer"))?)))
+        Ok(boxed(NmbBuffer(buffer.map_err(e("heap buffer"))?, None)))
     })
 }
 
@@ -727,7 +728,7 @@ pub extern "C" fn nmb_heap_new_texture(heap: *const NmbHeap, descriptor: *const 
         let heap = &get(heap)?.0;
         let descriptor = texture_descriptor(descriptor)?;
         let texture = if offset == u64::MAX { heap.new_texture(&descriptor) } else { heap.new_texture_at_offset(&descriptor, offset) };
-        Ok(boxed(NmbTexture(texture.map_err(e("heap texture"))?)))
+        Ok(boxed(NmbTexture(texture.map_err(e("heap texture"))?, None)))
     })
 }
 
@@ -747,7 +748,7 @@ pub struct NmbTextureDescriptor {
     pub options: u64,
 }
 
-pub struct NmbTexture(Texture);
+pub struct NmbTexture(Texture, Pages);
 
 fn texture_descriptor(d: *const NmbTextureDescriptor) -> Result<TextureDescriptor, String> {
     let d = get(d)?;
@@ -769,7 +770,7 @@ fn texture_descriptor(d: *const NmbTextureDescriptor) -> Result<TextureDescripto
 pub extern "C" fn nmb_texture_new(device: *mut NmbDevice, descriptor: *const NmbTextureDescriptor) -> *mut NmbTexture {
     guard(std::ptr::null_mut(), || {
         let descriptor = texture_descriptor(descriptor)?;
-        Ok(boxed(NmbTexture(get(device)?.0.new_texture(&descriptor).map_err(e("texture"))?)))
+        Ok(boxed(NmbTexture(get(device)?.0.new_texture(&descriptor).map_err(e("texture"))?, None)))
     })
 }
 
@@ -777,6 +778,7 @@ pub extern "C" fn nmb_texture_new(device: *mut NmbDevice, descriptor: *const Nmb
 pub extern "C" fn nmb_texture_new_on_buffer(buffer: *mut NmbBuffer, descriptor: *const NmbTextureDescriptor, offset: u64,
                                             bytes_per_row: u64, iosurface: bool) -> *mut NmbTexture {
     guard(std::ptr::null_mut(), || {
+        let pages = get(buffer)?.1;
         let descriptor = texture_descriptor(descriptor)?;
         let buffer = &get(buffer)?.0;
         let texture = if iosurface {
@@ -784,7 +786,7 @@ pub extern "C" fn nmb_texture_new_on_buffer(buffer: *mut NmbBuffer, descriptor: 
         } else {
             buffer.new_texture(&descriptor, offset, bytes_per_row)
         };
-        Ok(boxed(NmbTexture(texture.map_err(e("texture over buffer"))?)))
+        Ok(boxed(NmbTexture(texture.map_err(e("texture over buffer"))?, pages)))
     })
 }
 
@@ -809,6 +811,7 @@ pub struct NmbSurfacePlane {
 pub unsafe extern "C" fn nmb_texture_new_iosurface(buffer: *mut NmbBuffer, descriptor: *const NmbTextureDescriptor,
                                                    plane: *const NmbSurfacePlane) -> *mut NmbTexture {
     guard(std::ptr::null_mut(), || {
+        let pages = get(buffer)?.1;
         let descriptor = texture_descriptor(descriptor)?;
         let buffer = &get(buffer)?.0;
         let p = get(plane)?;
@@ -824,7 +827,7 @@ pub unsafe extern "C" fn nmb_texture_new_iosurface(buffer: *mut NmbBuffer, descr
             surf_plane = surf_plane.with_ycbcr(ycbcr);
         }
         let texture = buffer.new_texture_with_iosurface_plane(&descriptor, surf_plane);
-        Ok(boxed(NmbTexture(texture.map_err(e("texture over iosurface"))?)))
+        Ok(boxed(NmbTexture(texture.map_err(e("texture over iosurface"))?, pages)))
     })
 }
 
@@ -833,9 +836,10 @@ pub unsafe extern "C" fn nmb_texture_new_iosurface(buffer: *mut NmbBuffer, descr
 pub extern "C" fn nmb_texture_new_linear(buffer: *mut NmbBuffer, descriptor: *const NmbTextureDescriptor, offset: u64, bytes_per_row: u64,
                                          bytes_per_image: u64) -> *mut NmbTexture {
     guard(std::ptr::null_mut(), || {
+        let pages = get(buffer)?.1;
         let descriptor = texture_descriptor(descriptor)?;
         let texture = get(buffer)?.0.new_linear_texture(&descriptor, offset, bytes_per_row, bytes_per_image);
-        Ok(boxed(NmbTexture(texture.map_err(e("linear texture"))?)))
+        Ok(boxed(NmbTexture(texture.map_err(e("linear texture"))?, pages)))
     })
 }
 
@@ -857,7 +861,7 @@ pub extern "C" fn nmb_texture_new_view(texture: *mut NmbTexture, format: u64, ki
             let ranges = (l[0]..l[0].checked_add(l[1]).ok_or("levels overflow")?, s[0]..s[0].checked_add(s[1]).ok_or("slices overflow")?);
             t.new_texture_view_with_levels_slices(format, raw::<TextureType>(kind, "texture type")?, ranges.0, ranges.1)
         };
-        Ok(boxed(NmbTexture(view.map_err(e("texture view"))?)))
+        Ok(boxed(NmbTexture(view.map_err(e("texture view"))?, get(texture)?.1)))
     })
 }
 
@@ -1621,8 +1625,291 @@ pub extern "C" fn nmb_depth_stencil_release(state: *mut NmbDepthStencil) {
 
 // ---- queues and command buffers ----
 
+type Pages = Option<(usize, usize)>;
 pub struct NmbQueue(CommandQueue);
-pub struct NmbCommandBuffer(CommandBuffer);
+/// One `MTLCommandBuffer`: the runtime command buffer being encoded, and the parts of it submitted early (`early`).
+pub struct NmbCommandBuffer(std::sync::Arc<Whole>);
+type Handler = (extern "C" fn(*mut c_void), usize);
+pub struct Whole {
+    parts: std::sync::Mutex<Parts>,
+    /// Scheduled and completed handlers waiting for the replay thread to commit (`replay`).
+    handlers: std::sync::Mutex<(Vec<Handler>, Vec<Handler>)>,
+    failure: std::sync::Mutex<Option<String>>,
+    committed: std::sync::atomic::AtomicBool,
+}
+struct Parts {
+    now: CommandBuffer,
+    earlier: Vec<CommandBuffer>,
+    began: Option<std::time::Instant>,
+    passes: u32,
+    open: bool,
+    flushed: Vec<(usize, usize)>,
+}
+
+fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl NmbCommandBuffer {
+    fn new(now: CommandBuffer) -> Self {
+        NmbCommandBuffer(std::sync::Arc::new(Whole {
+            parts: std::sync::Mutex::new(Parts { now, earlier: Vec::new(), began: None, passes: 0, open: false, flushed: Vec::new() }),
+            handlers: Default::default(),
+            failure: Default::default(),
+            committed: Default::default(),
+        }))
+    }
+    fn now(&self) -> CommandBuffer {
+        locked(&self.0.parts).now.clone()
+    }
+    /// Every part, in submission order.
+    fn all(&self) -> Vec<CommandBuffer> {
+        let parts = locked(&self.0.parts);
+        parts.earlier.iter().chain([&parts.now]).cloned().collect()
+    }
+}
+
+impl Whole {
+    fn fail(&self, why: String) {
+        replay::note(&why);
+        locked(&self.failure).get_or_insert(why);
+    }
+    fn commit(&self) -> Result<(), String> {
+        early::close(&mut locked(&self.parts));
+        let now = locked(&self.parts).now.clone();
+        now.commit().map_err(e("commit"))
+    }
+    /// The commit on the replay thread: its handlers run whatever happens, as the frontend waits for them.
+    fn replay_commit(&self) {
+        let (scheduled, completed) = std::mem::take(&mut *locked(&self.handlers));
+        let now = locked(&self.parts).now.clone();
+        let added = || {
+            for (handler, context) in scheduled.iter().copied() {
+                now.add_scheduled_handler(Box::new(move |_| handler(context as *mut c_void))).map_err(e("scheduled handler"))?;
+            }
+            for (handler, context) in completed.iter().copied() {
+                now.add_completed_handler(Box::new(move |_| handler(context as *mut c_void))).map_err(e("completed handler"))?;
+            }
+            self.commit()
+        };
+        if let Err(why) = added() {
+            self.fail(why);
+            for (handler, context) in scheduled.into_iter().chain(completed) {
+                handler(context as *mut c_void);
+            }
+        }
+    }
+}
+
+impl Drop for Whole {
+    fn drop(&mut self) {
+        early::close(self.parts.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    }
+}
+
+/// The replay thread: in backboardd the encoder calls of Core Animation's thread are only recorded (what they name is retained), and a thread of
+/// the bridge's own replays each ended encoder into the runtime and commits, in the order of the calls. The render thread spent about half of a
+/// Control Center frame in the runtime and Turnip. The idea is Project Relish's (relish-gpu, builds 340-389). A refused command is skipped, noted
+/// in /private/var/local/watek-grafiki.log and fails the command buffer's status. The file /private/var/local/bez-watku-grafiki, read when the
+/// process starts, keeps everything on the caller's thread.
+mod replay {
+    use super::{early, locked};
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Relaxed, SeqCst}};
+    use std::sync::{Condvar, Mutex, OnceLock};
+
+    type Job = Box<dyn FnOnce() + Send>;
+    static JOBS: Mutex<(VecDeque<Job>, bool)> = Mutex::new((VecDeque::new(), false));
+    static WAKE: Condvar = Condvar::new();
+    static LENGTH: AtomicUsize = AtomicUsize::new(0);
+    static PUSHED: AtomicU64 = AtomicU64::new(0);
+    static DONE: AtomicU64 = AtomicU64::new(0);
+    static WAITERS: AtomicU32 = AtomicU32::new(0);
+    static DRAINED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+    static SCHEDULING: AtomicU64 = AtomicU64::new(0);
+    static NOTED: AtomicU32 = AtomicU32::new(0);
+    thread_local!(static MINE: AtomicBool = const { AtomicBool::new(false) });
+
+    pub(super) fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            early::here() && !std::path::Path::new("/private/var/local/bez-watku-grafiki").exists()
+                && std::thread::Builder::new().name("nmb-replay".into()).stack_size(4 << 20).spawn(run).is_ok()
+        })
+    }
+    pub(super) fn note(why: &str) {
+        use std::io::Write;
+        if NOTED.fetch_add(1, Relaxed) < 200 && early::here() {
+            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open("/private/var/local/watek-grafiki.log") {
+                let _ = writeln!(file, "{}: {why}", std::process::id());
+            }
+        }
+    }
+    fn mine() -> bool {
+        MINE.with(|mine| mine.load(Relaxed))
+    }
+    /// The caller's scheduling, which the replay takes over: Core Animation's render thread runs at a fixed priority.
+    fn scheduling() -> u64 {
+        // SAFETY: reads this thread's own parameters.
+        unsafe {
+            let (mut policy, mut param) = (0, std::mem::zeroed::<libc::sched_param>());
+            if libc::pthread_getschedparam(libc::pthread_self(), &mut policy, &mut param) != 0 { return 0; }
+            (policy as u64) << 32 | param.sched_priority as u32 as u64
+        }
+    }
+    pub(super) fn push(job: Job, frame: bool) {
+        if frame { SCHEDULING.store(scheduling(), Relaxed); }
+        let mut jobs = locked(&JOBS);
+        jobs.0.push_back(job);
+        PUSHED.fetch_add(1, SeqCst);
+        LENGTH.fetch_add(1, SeqCst);
+        let asleep = std::mem::take(&mut jobs.1);
+        drop(jobs);
+        if asleep { WAKE.notify_one(); }
+    }
+    /// Until everything pushed so far was replayed.
+    pub(super) fn drain() {
+        let until = PUSHED.load(SeqCst);
+        if DONE.load(SeqCst) >= until || mine() { return; }
+        for _ in 0..400 {
+            if DONE.load(SeqCst) >= until { return; }
+            std::hint::spin_loop();
+        }
+        WAITERS.fetch_add(1, SeqCst);
+        let mut guard = locked(&DRAINED.0);
+        while DONE.load(SeqCst) < until {
+            guard = DRAINED.1.wait(guard).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        drop(guard);
+        WAITERS.fetch_sub(1, SeqCst);
+    }
+    fn next() -> Job {
+        for _ in 0..3000 {
+            if LENGTH.load(SeqCst) != 0 { break; }
+            std::hint::spin_loop();
+        }
+        let mut jobs = locked(&JOBS);
+        loop {
+            if let Some(job) = jobs.0.pop_front() {
+                LENGTH.fetch_sub(1, SeqCst);
+                return job;
+            }
+            jobs.1 = true;
+            jobs = WAKE.wait(jobs).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+    fn run() {
+        MINE.with(|mine| mine.store(true, Relaxed));
+        // SAFETY: this thread's own class.
+        unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
+        let mut taken = 0;
+        loop {
+            let job = next();
+            let asked = SCHEDULING.load(Relaxed);
+            if asked != taken && asked != 0 {
+                taken = asked;
+                // SAFETY: this thread's own parameters, as another thread of this process has them.
+                unsafe {
+                    let mut param = std::mem::zeroed::<libc::sched_param>();
+                    param.sched_priority = asked as u32 as i32;
+                    libc::pthread_setschedparam(libc::pthread_self(), (asked >> 32) as i32, &param);
+                }
+            }
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() { note("panic in a replay"); }
+            DONE.fetch_add(1, SeqCst);
+            if WAITERS.load(SeqCst) != 0 {
+                drop(locked(&DRAINED.0));
+                DRAINED.1.notify_all();
+            }
+        }
+    }
+}
+
+/// Early submission: Core Animation encodes a whole frame (up to 60 passes, 23 ms with Liquid Glass on an A76) into one command buffer, and the
+/// GPU idles meanwhile. Between two encoders, once enough was encoded, what is there goes to the GPU and encoding goes on in a new command
+/// buffer of the same queue; handlers, events, status and waits stay those of the last part. backboardd only; the file
+/// /private/var/local/wczesna-grafika holds the least encoding time of a part in microseconds (0: off, absent: the default).
+mod early {
+    use super::{Pages, Parts};
+    use std::cell::RefCell;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
+
+    const DEFAULT_US: u32 = 5000;
+    const LEAST_PASSES: u32 = 6;
+    static OPEN: AtomicI32 = AtomicI32::new(0);
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    static LEAST_US: AtomicU32 = AtomicU32::new(0);
+    thread_local!(static TOUCHED: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) });
+
+    pub(super) fn here() -> bool {
+        static HERE: OnceLock<bool> = OnceLock::new();
+        *HERE.get_or_init(|| std::env::args().next().is_some_and(|name| name.ends_with("backboardd")))
+    }
+    fn least_us() -> u32 {
+        if CALLS.fetch_add(1, Relaxed) % 256 == 0 {
+            let set = std::fs::read_to_string("/private/var/local/wczesna-grafika").ok().and_then(|text| text.trim().parse().ok());
+            LEAST_US.store(set.unwrap_or(DEFAULT_US), Relaxed);
+        }
+        LEAST_US.load(Relaxed)
+    }
+    /// The caller's pages a command reads: cleaned before an early submission, as the frontend does before the last one.
+    pub(super) fn touch(pages: Pages) {
+        let Some(pages) = pages else { return };
+        if here() {
+            TOUCHED.with_borrow_mut(|touched| if !touched.contains(&pages) { touched.push(pages) });
+        }
+    }
+    fn clean((start, length): (usize, usize)) {
+        let mut line = start & !63;
+        while line < start + length {
+            // SAFETY: cache maintenance over pages the frontend keeps mapped until the command buffer completes; it changes no memory.
+            unsafe { std::arch::asm!("dc civac, {0}", in(reg) line, options(nostack, preserves_flags)) };
+            line += 64;
+        }
+        // SAFETY: a barrier.
+        unsafe { std::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+    }
+    pub(super) fn close(parts: &mut Parts) {
+        if std::mem::take(&mut parts.open) {
+            OPEN.fetch_sub(1, Relaxed);
+        }
+    }
+    /// Called before each encoder; `target` is what a render pass draws to, which the CPU does not write while the GPU owns it.
+    pub(super) fn encoder(parts: &mut Parts, targets: &[(usize, usize)]) -> Result<(), String> {
+        if !here() {
+            return Ok(());
+        }
+        if !parts.open {
+            parts.open = true;
+            OPEN.fetch_add(1, Relaxed);
+            parts.began = Some(std::time::Instant::now());
+            parts.flushed.clear();
+            TOUCHED.with_borrow_mut(Vec::clear);
+        }
+        let least = least_us();
+        // Another command buffer with work in it is not committed yet: Metal runs the two in the order of their commits, which is unknown.
+        if least != 0 && parts.passes >= LEAST_PASSES && OPEN.load(Relaxed) == 1
+            && parts.began.is_some_and(|began| began.elapsed().as_micros() >= u128::from(least)) {
+            let next = parts.now.command_queue().command_buffer().map_err(super::e("command buffer"))?;
+            for pages in TOUCHED.with_borrow_mut(std::mem::take) {
+                if !parts.flushed.contains(&pages) {
+                    clean(pages);
+                    parts.flushed.push(pages);
+                }
+            }
+            parts.now.commit().map_err(super::e("early commit"))?;
+            parts.earlier.push(std::mem::replace(&mut parts.now, next));
+            parts.began = Some(std::time::Instant::now());
+            parts.passes = 0;
+        }
+        parts.passes += 1;
+        for target in targets {
+            if !parts.flushed.contains(target) { parts.flushed.push(*target); }
+        }
+        Ok(())
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_queue_new(device: *mut NmbDevice) -> *mut NmbQueue {
@@ -1636,7 +1923,7 @@ pub extern "C" fn nmb_queue_release(queue: *mut NmbQueue) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_new(queue: *mut NmbQueue) -> *mut NmbCommandBuffer {
-    guard(std::ptr::null_mut(), || Ok(boxed(NmbCommandBuffer(get(queue)?.0.command_buffer().map_err(e("command buffer"))?))))
+    guard(std::ptr::null_mut(), || Ok(boxed(NmbCommandBuffer::new(get(queue)?.0.command_buffer().map_err(e("command buffer"))?))))
 }
 
 #[unsafe(no_mangle)]
@@ -1647,16 +1934,18 @@ pub extern "C" fn nmb_command_buffer_release(command_buffer: *mut NmbCommandBuff
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_uses_buffer(command_buffer: *const NmbCommandBuffer, buffer: *const NmbBuffer) -> i32 {
     guard(-1, || {
-        let used = get(command_buffer)?.0.used_resources();
-        Ok(i32::from(used.references_resource(get(buffer)?.0.as_resource())))
+        replay::drain();
+        let resource = get(buffer)?.0.as_resource();
+        Ok(i32::from(get(command_buffer)?.all().iter().any(|part| part.used_resources().references_resource(resource))))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_uses_texture(command_buffer: *const NmbCommandBuffer, texture: *const NmbTexture) -> i32 {
     guard(-1, || {
-        let used = get(command_buffer)?.0.used_resources();
-        Ok(i32::from(used.references_resource(get(texture)?.0.as_resource())))
+        replay::drain();
+        let resource = get(texture)?.0.as_resource();
+        Ok(i32::from(get(command_buffer)?.all().iter().any(|part| part.used_resources().references_resource(resource))))
     })
 }
 
@@ -1669,8 +1958,12 @@ pub extern "C" fn nmb_command_buffer_on_completed(command_buffer: *mut NmbComman
                                                   context: *mut c_void) -> bool {
     guard(false, || {
         let handler = handler.ok_or("null handler")?;
+        if replay::on() {
+            locked(&get(command_buffer)?.0.handlers).1.push((handler, context as usize));
+            return Ok(true);
+        }
         let context = Context(context);
-        get(command_buffer)?.0.add_completed_handler(Box::new(move |_| {
+        get(command_buffer)?.now().add_completed_handler(Box::new(move |_| {
             let context = context;
             handler(context.0)
         })).map_err(e("completed handler"))?;
@@ -1683,8 +1976,12 @@ pub extern "C" fn nmb_command_buffer_on_scheduled(command_buffer: *mut NmbComman
                                                   context: *mut c_void) -> bool {
     guard(false, || {
         let handler = handler.ok_or("null handler")?;
+        if replay::on() {
+            locked(&get(command_buffer)?.0.handlers).0.push((handler, context as usize));
+            return Ok(true);
+        }
         let context = Context(context);
-        get(command_buffer)?.0.add_scheduled_handler(Box::new(move |_| {
+        get(command_buffer)?.now().add_scheduled_handler(Box::new(move |_| {
             let context = context;
             handler(context.0)
         })).map_err(e("scheduled handler"))?;
@@ -1695,7 +1992,9 @@ pub extern "C" fn nmb_command_buffer_on_scheduled(command_buffer: *mut NmbComman
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_wait_scheduled(command_buffer: *mut NmbCommandBuffer) -> bool {
     guard(false, || {
-        get(command_buffer)?.0.wait_until_scheduled().map_err(e("wait scheduled"))?;
+        replay::drain();
+        if locked(&get(command_buffer)?.0.failure).is_some() { return Ok(true); }
+        get(command_buffer)?.now().wait_until_scheduled().map_err(e("wait scheduled"))?;
         Ok(true)
     })
 }
@@ -1703,7 +2002,14 @@ pub extern "C" fn nmb_command_buffer_wait_scheduled(command_buffer: *mut NmbComm
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_commit(command_buffer: *mut NmbCommandBuffer) -> bool {
     guard(false, || {
-        get(command_buffer)?.0.commit().map_err(e("commit"))?;
+        let whole = &get(command_buffer)?.0;
+        whole.committed.store(true, std::sync::atomic::Ordering::SeqCst);
+        if replay::on() {
+            let whole = whole.clone();
+            replay::push(Box::new(move || whole.replay_commit()), true);
+        } else {
+            whole.commit()?;
+        }
         Ok(true)
     })
 }
@@ -1711,7 +2017,9 @@ pub extern "C" fn nmb_command_buffer_commit(command_buffer: *mut NmbCommandBuffe
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_wait(command_buffer: *mut NmbCommandBuffer, timeout_ms: u64) -> i32 {
     guard(-1, || {
-        let command_buffer = &get(command_buffer)?.0;
+        replay::drain();
+        if locked(&get(command_buffer)?.0.failure).is_some() { return Ok(0); }
+        let command_buffer = &get(command_buffer)?.now();
         if timeout_ms == 0 {
             command_buffer.wait_until_completed().map_err(e("wait"))?;
             return Ok(0);
@@ -1723,26 +2031,31 @@ pub extern "C" fn nmb_command_buffer_wait(command_buffer: *mut NmbCommandBuffer,
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_status(command_buffer: *const NmbCommandBuffer) -> u64 {
     guard(5, || {
-        Ok(get(command_buffer)?.0.status().raw())
+        let command_buffer = get(command_buffer)?;
+        // A part that failed fails the whole.
+        if locked(&command_buffer.0.failure).is_some() || locked(&command_buffer.0.parts).earlier.iter().any(|part| part.status().raw() == 5) { return Ok(5); }
+        let committed = command_buffer.0.committed.load(std::sync::atomic::Ordering::SeqCst);
+        Ok(command_buffer.now().status().raw().max(if committed { 2 } else { 0 }))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_error(command_buffer: *const NmbCommandBuffer, out: *mut c_char, size: usize) -> usize {
-    guard(0, || Ok(get(command_buffer)?.0.error_description().map_or(0, |text| copy_out(&text, out, size))))
+    guard(0, || Ok(locked(&get(command_buffer)?.0.failure).clone().or_else(|| get(command_buffer).ok()?.all().iter().find_map(|part| part.error_description())).map_or(0, |text| copy_out(&text, out, size))))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_gpu_time(command_buffer: *const NmbCommandBuffer, end: bool) -> f64 {
     guard(0.0, || {
-        let command_buffer = &get(command_buffer)?.0;
-        let time = if end { command_buffer.gpu_end_time() } else { command_buffer.gpu_start_time() };
+        let parts = get(command_buffer)?.all();
+        let time = if end { parts[parts.len() - 1].gpu_end_time() } else { parts[0].gpu_start_time() };
         time.map_err(e("GPU time"))
     })
 }
 
 // ---- events and fences ----
 
+#[derive(Clone)]
 pub enum NmbEvent {
     Event(Event),
     Shared(SharedEvent),
@@ -1824,7 +2137,12 @@ pub extern "C" fn nmb_shared_event_notify(event: *mut NmbEvent, value: u64, hand
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_signal_event(command_buffer: *mut NmbCommandBuffer, event: *mut NmbEvent, value: u64) -> bool {
     guard(false, || {
-        get(command_buffer)?.0.encode_signal_event(get(event)?.as_ref(), value).map_err(e("signal event"))?;
+        let (whole, event) = (get(command_buffer)?.0.clone(), get(event)?.clone());
+        let encode = move || {
+            let now = locked(&whole.parts).now.clone();
+            now.encode_signal_event(event.as_ref(), value).map_err(e("signal event")).inspect_err(|why| if replay::on() { whole.fail(why.clone()) })
+        };
+        if replay::on() { replay::push(Box::new(move || drop(encode())), false) } else { encode()? }
         Ok(true)
     })
 }
@@ -1832,7 +2150,12 @@ pub extern "C" fn nmb_command_buffer_signal_event(command_buffer: *mut NmbComman
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_wait_event(command_buffer: *mut NmbCommandBuffer, event: *mut NmbEvent, value: u64) -> bool {
     guard(false, || {
-        get(command_buffer)?.0.encode_wait_for_event(get(event)?.as_ref(), value).map_err(e("wait for event"))?;
+        let (whole, event) = (get(command_buffer)?.0.clone(), get(event)?.clone());
+        let encode = move || {
+            let now = locked(&whole.parts).now.clone();
+            now.encode_wait_for_event(event.as_ref(), value).map_err(e("wait for event")).inspect_err(|why| if replay::on() { whole.fail(why.clone()) })
+        };
+        if replay::on() { replay::push(Box::new(move || drop(encode())), false) } else { encode()? }
         Ok(true)
     })
 }
@@ -1849,50 +2172,105 @@ pub extern "C" fn nmb_fence_release(fence: *mut NmbFence) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_encoder_update_fence(encoder: *mut NmbEncoder, fence: *mut NmbFence, stages: u64) -> bool {
-    guard(false, || {
-        let fence = &get(fence)?.0;
-        match get_mut(encoder)? {
-            NmbEncoder::Compute(c) => c.update_fence(fence),
-            NmbEncoder::Blit(b) => b.update_fence(fence),
-            NmbEncoder::Render(r) => r.update_fence(fence, raw::<RenderStages>(stages, "render stages")?),
-        }
-        .map_err(e("update fence"))?;
-        Ok(true)
+    record(encoder, || {
+        let fence = get(fence)?.0.clone();
+        let stages = raw::<RenderStages>(stages, "render stages");
+        Ok(move |encoder: &mut Encoder| match encoder {
+            Encoder::Compute(c) => c.update_fence(&fence),
+            Encoder::Blit(b) => b.update_fence(&fence),
+            Encoder::Render(r) => r.update_fence(&fence, stages?),
+        }.map_err(e("update fence")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_encoder_wait_fence(encoder: *mut NmbEncoder, fence: *mut NmbFence, stages: u64) -> bool {
-    guard(false, || {
-        let fence = &get(fence)?.0;
-        match get_mut(encoder)? {
-            NmbEncoder::Compute(c) => c.wait_for_fence(fence),
-            NmbEncoder::Blit(b) => b.wait_for_fence(fence),
-            NmbEncoder::Render(r) => r.wait_for_fence(fence, raw::<RenderStages>(stages, "render stages")?),
-        }
-        .map_err(e("wait for fence"))?;
-        Ok(true)
+    record(encoder, || {
+        let fence = get(fence)?.0.clone();
+        let stages = raw::<RenderStages>(stages, "render stages");
+        Ok(move |encoder: &mut Encoder| match encoder {
+            Encoder::Compute(c) => c.wait_for_fence(&fence),
+            Encoder::Blit(b) => b.wait_for_fence(&fence),
+            Encoder::Render(r) => r.wait_for_fence(&fence, stages?),
+        }.map_err(e("wait for fence")))
     })
 }
 
 // ---- encoders ----
 
-pub enum NmbEncoder {
+pub enum Encoder {
     Compute(ComputeCommandEncoder),
     Render(RenderCommandEncoder),
     Blit(BlitCommandEncoder),
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn nmb_compute_encoder_new(command_buffer: *mut NmbCommandBuffer) -> *mut NmbEncoder {
-    guard(std::ptr::null_mut(), || {
-        Ok(boxed(NmbEncoder::Compute(get(command_buffer)?.0.compute_command_encoder().map_err(e("compute encoder"))?)))
+/// What an encoder is made of: on the caller's thread at once, or on the replay thread.
+pub enum Kind {
+    Compute,
+    Blit,
+    Render(Box<RenderPassDescriptor>, Vec<(usize, usize)>),
+}
+
+type Command = Box<dyn FnOnce(&mut Encoder) -> Result<(), String> + Send>;
+
+pub enum NmbEncoder {
+    Direct(Encoder),
+    Recorded(std::sync::Arc<Whole>, Kind, Vec<Command>),
+}
+
+fn make(whole: &Whole, kind: &Kind) -> Result<Encoder, String> {
+    let now = {
+        let mut parts = locked(&whole.parts);
+        early::encoder(&mut parts, if let Kind::Render(_, targets) = kind { targets } else { &[] })?;
+        parts.now.clone()
+    };
+    Ok(match kind {
+        Kind::Compute => Encoder::Compute(now.compute_command_encoder().map_err(e("compute encoder"))?),
+        Kind::Blit => Encoder::Blit(now.blit_command_encoder().map_err(e("blit encoder"))?),
+        Kind::Render(pass, _) => Encoder::Render(now.render_command_encoder(pass).map_err(e("render encoder"))?),
+    })
+}
+
+fn finish(encoder: Encoder) -> Result<(), String> {
+    match encoder {
+        Encoder::Compute(c) => c.end_encoding(),
+        Encoder::Render(r) => r.end_encoding(),
+        Encoder::Blit(b) => b.end_encoding(),
+    }
+    .map_err(e("end encoding"))
+}
+
+fn begin(command_buffer: *mut NmbCommandBuffer, kind: Kind) -> Result<*mut NmbEncoder, String> {
+    let whole = &get(command_buffer)?.0;
+    Ok(boxed(if replay::on() {
+        NmbEncoder::Recorded(whole.clone(), kind, Vec::with_capacity(32))
+    } else {
+        NmbEncoder::Direct(make(whole, &kind)?)
+    }))
+}
+
+/// Encodes one command, or keeps it for the replay thread. `command` reads the caller's arguments now and gives what to do with the encoder.
+fn record<C: FnOnce(&mut Encoder) -> Result<(), String> + Send + 'static>(encoder: *mut NmbEncoder,
+                                                                          command: impl FnOnce() -> Result<C, String>) -> bool {
+    guard(false, || {
+        let encoder = get_mut(encoder)?;
+        let command = command()?;
+        match encoder {
+            NmbEncoder::Direct(encoder) => command(encoder)?,
+            NmbEncoder::Recorded(_, _, commands) => commands.push(Box::new(command)),
+        }
+        Ok(true)
     })
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn nmb_compute_encoder_new(command_buffer: *mut NmbCommandBuffer) -> *mut NmbEncoder {
+    guard(std::ptr::null_mut(), || begin(command_buffer, Kind::Compute))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn nmb_blit_encoder_new(command_buffer: *mut NmbCommandBuffer) -> *mut NmbEncoder {
-    guard(std::ptr::null_mut(), || Ok(boxed(NmbEncoder::Blit(get(command_buffer)?.0.blit_command_encoder().map_err(e("blit encoder"))?))))
+    guard(std::ptr::null_mut(), || begin(command_buffer, Kind::Blit))
 }
 
 #[repr(C)]
@@ -1960,8 +2338,11 @@ pub extern "C" fn nmb_render_encoder_new(command_buffer: *mut NmbCommandBuffer, 
         if !d.visibility.is_null() {
             pass.visibility_result_buffer = Some(get(d.visibility)?.0.clone());
         }
-        let encoder = get(command_buffer)?.0.render_command_encoder(&pass).map_err(e("render encoder"))?;
-        Ok(boxed(NmbEncoder::Render(encoder)))
+        let mut targets = Vec::new();
+        for a in d.colors.iter().filter(|a| !a.texture.is_null()) {
+            targets.extend(get(a.texture)?.1);
+        }
+        begin(command_buffer, Kind::Render(Box::new(pass), targets))
     })
 }
 
@@ -1974,11 +2355,19 @@ pub extern "C" fn nmb_encoder_end(encoder: *mut NmbEncoder) -> bool {
         // SAFETY: from `boxed`; ending releases it.
         let encoder = unsafe { Box::from_raw(encoder) };
         match *encoder {
-            NmbEncoder::Compute(c) => c.end_encoding(),
-            NmbEncoder::Render(r) => r.end_encoding(),
-            NmbEncoder::Blit(b) => b.end_encoding(),
+            NmbEncoder::Direct(encoder) => finish(encoder)?,
+            NmbEncoder::Recorded(whole, kind, commands) => replay::push(Box::new(move || {
+                match make(&whole, &kind) {
+                    Ok(mut encoder) => {
+                        for command in commands {
+                            if let Err(why) = command(&mut encoder) { whole.fail(why); }
+                        }
+                        if let Err(why) = finish(encoder) { whole.fail(why); }
+                    }
+                    Err(why) => whole.fail(why),
+                }
+            }), false),
         }
-        .map_err(e("end encoding"))?;
         Ok(true)
     })
 }
@@ -1988,23 +2377,23 @@ pub extern "C" fn nmb_encoder_discard(encoder: *mut NmbEncoder) {
     release(encoder)
 }
 
-fn compute<'a>(encoder: *mut NmbEncoder) -> Result<&'a mut ComputeCommandEncoder, String> {
-    match get_mut(encoder)? {
-        NmbEncoder::Compute(c) => Ok(c),
+fn compute(encoder: &mut Encoder) -> Result<&mut ComputeCommandEncoder, String> {
+    match encoder {
+        Encoder::Compute(encoder) => Ok(encoder),
         _ => Err("not a compute encoder".into()),
     }
 }
 
-fn render<'a>(encoder: *mut NmbEncoder) -> Result<&'a mut RenderCommandEncoder, String> {
-    match get_mut(encoder)? {
-        NmbEncoder::Render(r) => Ok(r),
+fn render(encoder: &mut Encoder) -> Result<&mut RenderCommandEncoder, String> {
+    match encoder {
+        Encoder::Render(encoder) => Ok(encoder),
         _ => Err("not a render encoder".into()),
     }
 }
 
-fn blit<'a>(encoder: *mut NmbEncoder) -> Result<&'a mut BlitCommandEncoder, String> {
-    match get_mut(encoder)? {
-        NmbEncoder::Blit(b) => Ok(b),
+fn blit(encoder: &mut Encoder) -> Result<&mut BlitCommandEncoder, String> {
+    match encoder {
+        Encoder::Blit(encoder) => Ok(encoder),
         _ => Err("not a blit encoder".into()),
     }
 }
@@ -2023,30 +2412,26 @@ fn bad_stage(stage: u32) -> String {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_encoder_set_buffer(encoder: *mut NmbEncoder, stage: u32, buffer: *mut NmbBuffer, offset: u64, index: u32) -> bool {
-    guard(false, || {
-        let buffer = optional(buffer)?.map(|b| &b.0);
-        match (get_mut(encoder)?, stage) {
-            (NmbEncoder::Compute(c), COMPUTE) => c.set_buffer(buffer, offset, index),
-            (NmbEncoder::Render(r), VERTEX) => r.set_vertex_buffer(buffer, offset, index),
-            (NmbEncoder::Render(r), FRAGMENT) => r.set_fragment_buffer(buffer, offset, index),
+    record(encoder, || {
+        let buffer = optional(buffer)?.map(|b| (b.0.clone(), b.1));
+        Ok(move |encoder: &mut Encoder| match (encoder, stage) {
+            (Encoder::Compute(c), COMPUTE) => c.set_buffer(buffer.as_ref().map(|b| { early::touch(b.1); &b.0 }), offset, index),
+            (Encoder::Render(r), VERTEX) => r.set_vertex_buffer(buffer.as_ref().map(|b| { early::touch(b.1); &b.0 }), offset, index),
+            (Encoder::Render(r), FRAGMENT) => r.set_fragment_buffer(buffer.as_ref().map(|b| { early::touch(b.1); &b.0 }), offset, index),
             _ => return Err(bad_stage(stage)),
-        }
-        .map_err(e("set buffer"))?;
-        Ok(true)
+        }.map_err(e("set buffer")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_encoder_set_buffer_offset(encoder: *mut NmbEncoder, stage: u32, offset: u64, index: u32) -> bool {
-    guard(false, || {
-        match (get_mut(encoder)?, stage) {
-            (NmbEncoder::Compute(c), COMPUTE) => c.set_buffer_offset(offset, index),
-            (NmbEncoder::Render(r), VERTEX) => r.set_vertex_buffer_offset(offset, index),
-            (NmbEncoder::Render(r), FRAGMENT) => r.set_fragment_buffer_offset(offset, index),
+    record(encoder, || {
+        Ok(move |encoder: &mut Encoder| match (encoder, stage) {
+            (Encoder::Compute(c), COMPUTE) => c.set_buffer_offset(offset, index),
+            (Encoder::Render(r), VERTEX) => r.set_vertex_buffer_offset(offset, index),
+            (Encoder::Render(r), FRAGMENT) => r.set_fragment_buffer_offset(offset, index),
             _ => return Err(bad_stage(stage)),
-        }
-        .map_err(e("set buffer offset"))?;
-        Ok(true)
+        }.map_err(e("set buffer offset")))
     })
 }
 
@@ -2055,187 +2440,185 @@ pub extern "C" fn nmb_encoder_set_buffer_offset(encoder: *mut NmbEncoder, stage:
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nmb_encoder_set_bytes(encoder: *mut NmbEncoder, stage: u32, bytes: *const c_void, length: usize, index: u32)
                                                -> bool {
-    guard(false, || {
+    record(encoder, || {
         if bytes.is_null() {
             return Err("null bytes".into());
         }
         // SAFETY: the caller's contract.
-        let bytes = unsafe { std::slice::from_raw_parts(bytes as *const u8, length) };
-        match (get_mut(encoder)?, stage) {
-            (NmbEncoder::Compute(c), COMPUTE) => c.set_bytes(bytes, index),
-            (NmbEncoder::Render(r), VERTEX) => r.set_vertex_bytes(bytes, index),
-            (NmbEncoder::Render(r), FRAGMENT) => r.set_fragment_bytes(bytes, index),
+        let bytes = unsafe { std::slice::from_raw_parts(bytes as *const u8, length) }.to_vec();
+        Ok(move |encoder: &mut Encoder| match (encoder, stage) {
+            (Encoder::Compute(c), COMPUTE) => c.set_bytes(&bytes, index),
+            (Encoder::Render(r), VERTEX) => r.set_vertex_bytes(&bytes, index),
+            (Encoder::Render(r), FRAGMENT) => r.set_fragment_bytes(&bytes, index),
             _ => return Err(bad_stage(stage)),
-        }
-        .map_err(e("set bytes"))?;
-        Ok(true)
+        }.map_err(e("set bytes")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_encoder_set_texture(encoder: *mut NmbEncoder, stage: u32, texture: *mut NmbTexture, index: u32) -> bool {
-    guard(false, || {
-        let texture = optional(texture)?.map(|t| &t.0);
-        match (get_mut(encoder)?, stage) {
-            (NmbEncoder::Compute(c), COMPUTE) => c.set_texture(texture, index),
-            (NmbEncoder::Render(r), VERTEX) => r.set_vertex_texture(texture, index),
-            (NmbEncoder::Render(r), FRAGMENT) => r.set_fragment_texture(texture, index),
+    record(encoder, || {
+        let texture = optional(texture)?.map(|t| (t.0.clone(), t.1));
+        Ok(move |encoder: &mut Encoder| match (encoder, stage) {
+            (Encoder::Compute(c), COMPUTE) => c.set_texture(texture.as_ref().map(|t| { early::touch(t.1); &t.0 }), index),
+            (Encoder::Render(r), VERTEX) => r.set_vertex_texture(texture.as_ref().map(|t| { early::touch(t.1); &t.0 }), index),
+            (Encoder::Render(r), FRAGMENT) => r.set_fragment_texture(texture.as_ref().map(|t| { early::touch(t.1); &t.0 }), index),
             _ => return Err(bad_stage(stage)),
-        }
-        .map_err(e("set texture"))?;
-        Ok(true)
+        }.map_err(e("set texture")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_encoder_set_sampler(encoder: *mut NmbEncoder, stage: u32, sampler: *mut NmbSampler, index: u32) -> bool {
-    guard(false, || {
-        let sampler = optional(sampler)?.map(|s| &s.0);
-        match (get_mut(encoder)?, stage) {
-            (NmbEncoder::Compute(c), COMPUTE) => c.set_sampler_state(sampler, index),
-            (NmbEncoder::Render(r), VERTEX) => r.set_vertex_sampler_state(sampler, index),
-            (NmbEncoder::Render(r), FRAGMENT) => r.set_fragment_sampler_state(sampler, index),
+    record(encoder, || {
+        let sampler = optional(sampler)?.map(|s| s.0.clone());
+        Ok(move |encoder: &mut Encoder| match (encoder, stage) {
+            (Encoder::Compute(c), COMPUTE) => c.set_sampler_state(sampler.as_ref(), index),
+            (Encoder::Render(r), VERTEX) => r.set_vertex_sampler_state(sampler.as_ref(), index),
+            (Encoder::Render(r), FRAGMENT) => r.set_fragment_sampler_state(sampler.as_ref(), index),
             _ => return Err(bad_stage(stage)),
-        }
-        .map_err(e("set sampler"))?;
-        Ok(true)
+        }.map_err(e("set sampler")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_compute_set_pipeline(encoder: *mut NmbEncoder, pipeline: *mut NmbComputePipeline) -> bool {
-    guard(false, || {
-        compute(encoder)?.set_compute_pipeline_state(&get(pipeline)?.0).map_err(e("compute pipeline"))?;
-        Ok(true)
+    record(encoder, || {
+        let pipeline = get(pipeline)?.0.clone();
+        Ok(move |encoder: &mut Encoder| compute(encoder)?.set_compute_pipeline_state(&pipeline).map_err(e("compute pipeline")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_compute_set_threadgroup_memory(encoder: *mut NmbEncoder, length: u32, index: u32) -> bool {
-    guard(false, || {
-        compute(encoder)?.set_threadgroup_memory_length(length, index).map_err(e("threadgroup memory"))?;
-        Ok(true)
+    record(encoder, || {
+        Ok(move |encoder: &mut Encoder| compute(encoder)?.set_threadgroup_memory_length(length, index).map_err(e("threadgroup memory")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_compute_dispatch(encoder: *mut NmbEncoder, size: *const u64, per_group: *const u64, threads: bool) -> bool {
-    guard(false, || {
+    record(encoder, || {
         let (s, g) = (triple(size)?, triple(per_group)?);
         let (s, g) = (Size::new(s[0], s[1], s[2]), Size::new(g[0], g[1], g[2]));
-        let c = compute(encoder)?;
-        if threads { c.dispatch_threads(s, g) } else { c.dispatch_threadgroups(s, g) }.map_err(e("dispatch"))?;
-        Ok(true)
+        Ok(move |encoder: &mut Encoder| {
+            let c = compute(encoder)?;
+            if threads { c.dispatch_threads(s, g) } else { c.dispatch_threadgroups(s, g) }.map_err(e("dispatch"))
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_pipeline(encoder: *mut NmbEncoder, pipeline: *mut NmbRenderPipeline) -> bool {
-    guard(false, || {
-        render(encoder)?.set_render_pipeline_state(&get(pipeline)?.0).map_err(e("render pipeline"))?;
-        Ok(true)
+    record(encoder, || {
+        let pipeline = get(pipeline)?.0.clone();
+        Ok(move |encoder: &mut Encoder| render(encoder)?.set_render_pipeline_state(&pipeline).map_err(e("render pipeline")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_depth_stencil(encoder: *mut NmbEncoder, state: *mut NmbDepthStencil) -> bool {
-    guard(false, || {
-        render(encoder)?.set_depth_stencil_state(optional(state)?.map(|s| &s.0)).map_err(e("depth/stencil state"))?;
-        Ok(true)
+    record(encoder, || {
+        let state = optional(state)?.map(|s| s.0.clone());
+        Ok(move |encoder: &mut Encoder| render(encoder)?.set_depth_stencil_state(state.as_ref()).map_err(e("depth/stencil state")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_viewport(encoder: *mut NmbEncoder, viewport: *const f64) -> bool {
-    guard(false, || {
+    record(encoder, || {
         if viewport.is_null() {
             return Err("null viewport".into());
         }
-        // SAFETY: the header's six values.
+        // SAFETY: the header's 6 values.
         let v = unsafe { std::slice::from_raw_parts(viewport, 6) };
-        render(encoder)?.set_viewport(Viewport::new(v[0], v[1], v[2], v[3], v[4], v[5])).map_err(e("viewport"))?;
-        Ok(true)
+        let v = Viewport::new(v[0], v[1], v[2], v[3], v[4], v[5]);
+        Ok(move |encoder: &mut Encoder| render(encoder)?.set_viewport(v).map_err(e("viewport")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_scissor(encoder: *mut NmbEncoder, rect: *const u64) -> bool {
-    guard(false, || {
+    record(encoder, || {
         if rect.is_null() {
             return Err("null scissor".into());
         }
-        // SAFETY: the header's four values.
-        let r = unsafe { std::slice::from_raw_parts(rect, 4) };
-        render(encoder)?.set_scissor_rect(ScissorRect::new(r[0], r[1], r[2], r[3])).map_err(e("scissor"))?;
-        Ok(true)
+        // SAFETY: the header's 4 values.
+        let v = unsafe { std::slice::from_raw_parts(rect, 4) };
+        let v = ScissorRect::new(v[0], v[1], v[2], v[3]);
+        Ok(move |encoder: &mut Encoder| render(encoder)?.set_scissor_rect(v).map_err(e("scissor")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_raster(encoder: *mut NmbEncoder, cull_mode: u64, winding: u64, fill_mode: u64) -> bool {
-    guard(false, || {
-        let r = render(encoder)?;
-        r.set_cull_mode(raw::<CullMode>(cull_mode, "cull mode")?);
-        r.set_front_facing_winding(raw::<Winding>(winding, "winding")?);
-        r.set_triangle_fill_mode(raw::<TriangleFillMode>(fill_mode, "fill mode")?).map_err(e("fill mode"))?;
-        Ok(true)
+    record(encoder, || {
+        let (cull, winding, fill) = (raw::<CullMode>(cull_mode, "cull mode")?, raw::<Winding>(winding, "winding")?,
+                                     raw::<TriangleFillMode>(fill_mode, "fill mode")?);
+        Ok(move |encoder: &mut Encoder| {
+            let r = render(encoder)?;
+            r.set_cull_mode(cull);
+            r.set_front_facing_winding(winding);
+            r.set_triangle_fill_mode(fill).map_err(e("fill mode"))
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_stencil_reference(encoder: *mut NmbEncoder, front: u32, back: u32) -> bool {
-    guard(false, || {
-        render(encoder)?.set_stencil_reference_values(front, back);
-        Ok(true)
+    record(encoder, || {
+        Ok(move |encoder: &mut Encoder| {
+            render(encoder)?.set_stencil_reference_values(front, back);
+            Ok(())
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_depth_bias(encoder: *mut NmbEncoder, bias: f32, slope_scale: f32, clamp: f32) -> bool {
-    guard(false, || {
-        render(encoder)?.set_depth_bias(bias, slope_scale, clamp).map_err(e("depth bias"))?;
-        Ok(true)
+    record(encoder, || {
+        Ok(move |encoder: &mut Encoder| render(encoder)?.set_depth_bias(bias, slope_scale, clamp).map_err(e("depth bias")))
     })
 }
 
 /// SPI `setLineWidth:`: the runtime accepts Metal's default width of 1 and refuses any other (Apple's wide-line rule is unmeasured).
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_line_width(encoder: *mut NmbEncoder, width: f32) -> bool {
-    guard(false, || {
-        render(encoder)?.set_line_width(width).map_err(e("line width"))?;
-        Ok(true)
+    record(encoder, || {
+        Ok(move |encoder: &mut Encoder| render(encoder)?.set_line_width(width).map_err(e("line width")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_visibility_mode(encoder: *mut NmbEncoder, mode: u64, offset: u64) -> bool {
-    guard(false, || {
+    record(encoder, || {
         let mode = VisibilityResultMode::from_raw(mode).map_err(e("visibility result mode"))?;
-        render(encoder)?.set_visibility_result_mode(mode, offset).map_err(e("visibility result mode"))?;
-        Ok(true)
+        Ok(move |encoder: &mut Encoder| render(encoder)?.set_visibility_result_mode(mode, offset).map_err(e("visibility result mode")))
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_set_blend_color(encoder: *mut NmbEncoder, color: *const f32) -> bool {
-    guard(false, || {
+    record(encoder, || {
         if color.is_null() {
             return Err("null color".into());
         }
-        // SAFETY: the header's four values.
-        let c = unsafe { std::slice::from_raw_parts(color, 4) };
-        render(encoder)?.set_blend_color(c[0], c[1], c[2], c[3]);
-        Ok(true)
+        // SAFETY: the header's 4 values.
+        let v = unsafe { std::slice::from_raw_parts(color, 4) };
+        let v = [v[0], v[1], v[2], v[3]];
+        Ok(move |encoder: &mut Encoder| {
+            render(encoder)?.set_blend_color(v[0], v[1], v[2], v[3]);
+            Ok(())
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_draw(encoder: *mut NmbEncoder, primitive: u64, start: u32, count: u32, instances: u32, base_instance: u32)
                                   -> bool {
-    guard(false, || {
-        render(encoder)?.draw_primitives(raw::<PrimitiveType>(primitive, "primitive")?, start, count, instances, base_instance)
-            .map_err(e("draw"))?;
-        Ok(true)
+    record(encoder, || {
+        let primitive = raw::<PrimitiveType>(primitive, "primitive")?;
+        Ok(move |encoder: &mut Encoder| render(encoder)?.draw_primitives(primitive, start, count, instances, base_instance).map_err(e("draw")))
     })
 }
 
@@ -2243,29 +2626,34 @@ pub extern "C" fn nmb_render_draw(encoder: *mut NmbEncoder, primitive: u64, star
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn nmb_render_draw_indexed(encoder: *mut NmbEncoder, primitive: u64, count: u32, index_type: u64, indices: *mut NmbBuffer,
                                           offset: u64, instances: u32, base_vertex: i32, base_instance: u32) -> bool {
-    guard(false, || {
-        render(encoder)?.draw_indexed_primitives(raw::<PrimitiveType>(primitive, "primitive")?, count,
-                                                 raw::<IndexType>(index_type, "index type")?, &get(indices)?.0, offset, instances,
-                                                 base_vertex, base_instance).map_err(e("indexed draw"))?;
-        Ok(true)
+    record(encoder, || {
+        let (primitive, index_type) = (raw::<PrimitiveType>(primitive, "primitive")?, raw::<IndexType>(index_type, "index type")?);
+        let (indices, pages) = (get(indices)?.0.clone(), get(indices)?.1);
+        Ok(move |encoder: &mut Encoder| {
+            early::touch(pages);
+            render(encoder)?.draw_indexed_primitives(primitive, count, index_type, &indices, offset, instances, base_vertex, base_instance)
+                .map_err(e("indexed draw"))
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_blit_copy_buffer(encoder: *mut NmbEncoder, source: *mut NmbBuffer, source_offset: u64, destination: *mut NmbBuffer,
                                        destination_offset: u64, size: u64) -> bool {
-    guard(false, || {
-        blit(encoder)?.copy_from_buffer_to_buffer(&get(source)?.0, source_offset, &get(destination)?.0, destination_offset, size)
-            .map_err(e("buffer copy"))?;
-        Ok(true)
+    record(encoder, || {
+        let (from, pages, to) = (get(source)?.0.clone(), get(source)?.1, get(destination)?.0.clone());
+        Ok(move |encoder: &mut Encoder| {
+            early::touch(pages);
+            blit(encoder)?.copy_from_buffer_to_buffer(&from, source_offset, &to, destination_offset, size).map_err(e("buffer copy"))
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_blit_fill_buffer(encoder: *mut NmbEncoder, buffer: *mut NmbBuffer, start: u64, end: u64, value: u8) -> bool {
-    guard(false, || {
-        blit(encoder)?.fill_buffer(&get(buffer)?.0, start..end, value).map_err(e("fill"))?;
-        Ok(true)
+    record(encoder, || {
+        let buffer = get(buffer)?.0.clone();
+        Ok(move |encoder: &mut Encoder| blit(encoder)?.fill_buffer(&buffer, start..end, value).map_err(e("fill")))
     })
 }
 
@@ -2284,11 +2672,14 @@ fn size(v: *const u64) -> Result<Size, String> {
 pub extern "C" fn nmb_blit_copy_texture(encoder: *mut NmbEncoder, source: *mut NmbTexture, source_slice: u64, source_level: u64,
                                         source_origin: *const u64, extent: *const u64, destination: *mut NmbTexture,
                                         destination_slice: u64, destination_level: u64, destination_origin: *const u64) -> bool {
-    guard(false, || {
-        blit(encoder)?.copy_from_texture_to_texture(&get(source)?.0, source_slice, source_level, origin(source_origin)?, size(extent)?,
-                                                    &get(destination)?.0, destination_slice, destination_level,
-                                                    origin(destination_origin)?).map_err(e("texture copy"))?;
-        Ok(true)
+    record(encoder, || {
+        let (from, pages, to) = (get(source)?.0.clone(), get(source)?.1, get(destination)?.0.clone());
+        let (at, extent, onto) = (origin(source_origin)?, size(extent)?, origin(destination_origin)?);
+        Ok(move |encoder: &mut Encoder| {
+            early::touch(pages);
+            blit(encoder)?.copy_from_texture_to_texture(&from, source_slice, source_level, at, extent, &to, destination_slice, destination_level, onto)
+                .map_err(e("texture copy"))
+        })
     })
 }
 
@@ -2297,11 +2688,14 @@ pub extern "C" fn nmb_blit_copy_texture(encoder: *mut NmbEncoder, source: *mut N
 pub extern "C" fn nmb_blit_buffer_to_texture(encoder: *mut NmbEncoder, source: *mut NmbBuffer, offset: u64, bytes_per_row: u64,
                                              bytes_per_image: u64, extent: *const u64, destination: *mut NmbTexture, slice: u64,
                                              level: u64, destination_origin: *const u64) -> bool {
-    guard(false, || {
-        blit(encoder)?.copy_from_buffer_to_texture(&get(source)?.0, offset, bytes_per_row, bytes_per_image, size(extent)?,
-                                                   &get(destination)?.0, slice, level, origin(destination_origin)?, BlitOption::None)
-            .map_err(e("buffer to texture"))?;
-        Ok(true)
+    record(encoder, || {
+        let (from, pages, to) = (get(source)?.0.clone(), get(source)?.1, get(destination)?.0.clone());
+        let (extent, onto) = (size(extent)?, origin(destination_origin)?);
+        Ok(move |encoder: &mut Encoder| {
+            early::touch(pages);
+            blit(encoder)?.copy_from_buffer_to_texture(&from, offset, bytes_per_row, bytes_per_image, extent, &to, slice, level, onto, BlitOption::None)
+                .map_err(e("buffer to texture"))
+        })
     })
 }
 
@@ -2310,18 +2704,21 @@ pub extern "C" fn nmb_blit_buffer_to_texture(encoder: *mut NmbEncoder, source: *
 pub extern "C" fn nmb_blit_texture_to_buffer(encoder: *mut NmbEncoder, source: *mut NmbTexture, slice: u64, level: u64,
                                              source_origin: *const u64, extent: *const u64, destination: *mut NmbBuffer, offset: u64,
                                              bytes_per_row: u64, bytes_per_image: u64) -> bool {
-    guard(false, || {
-        blit(encoder)?.copy_from_texture_to_buffer(&get(source)?.0, slice, level, origin(source_origin)?, size(extent)?,
-                                                   &get(destination)?.0, offset, bytes_per_row, bytes_per_image, BlitOption::None)
-            .map_err(e("texture to buffer"))?;
-        Ok(true)
+    record(encoder, || {
+        let (from, pages, to) = (get(source)?.0.clone(), get(source)?.1, get(destination)?.0.clone());
+        let (at, extent) = (origin(source_origin)?, size(extent)?);
+        Ok(move |encoder: &mut Encoder| {
+            early::touch(pages);
+            blit(encoder)?.copy_from_texture_to_buffer(&from, slice, level, at, extent, &to, offset, bytes_per_row, bytes_per_image, BlitOption::None)
+                .map_err(e("texture to buffer"))
+        })
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_blit_generate_mipmaps(encoder: *mut NmbEncoder, texture: *mut NmbTexture) -> bool {
-    guard(false, || {
-        blit(encoder)?.generate_mipmaps(&get(texture)?.0).map_err(e("mipmaps"))?;
-        Ok(true)
+    record(encoder, || {
+        let texture = get(texture)?.0.clone();
+        Ok(move |encoder: &mut Encoder| blit(encoder)?.generate_mipmaps(&texture).map_err(e("mipmaps")))
     })
 }
