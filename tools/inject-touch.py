@@ -16,6 +16,11 @@ PATCH = os.path.join(HERE, '../xnu/patches-26/0152-cepheus-board-and-touch.patch
 FIRST, KEEP = '_sweet_touch_init', '_rmx_abort'     # the code replaced: from FIRST up to KEEP (still used)
 REPLACED = ('_sweet_touch_init', '_sweet_fts_init', '_rmx1931_touch_init')
 HOOK = '_rmx1931_audio_init'
+REDIRECT = (    # calls of (2) inside (1) go to (3); how many there have to be, None: any
+    ('_sweet_gpu_present', '_a6_blit_ib', '_cepheus_flip_blit', None),
+    ('_sweet_gpu_present', '_a6_submit_ib_async', '_cepheus_flip_submit', 1),
+    ('__ZN9AppleCLCD10vsyncFiredEP8OSObjectP18IOTimerEventSource', '_mach_absolute_time', '_cepheus_flip_now', None),
+)
 NOP = 0xd503201f
 
 
@@ -84,7 +89,9 @@ def main():
     head, tail = source.split(entry_line)
     tail = tail.replace('\tPE_parse_boot_argn("ceptouch"', '\tcepheus_pool_init();\n\tPE_parse_boot_argn("ceptouch"', 1)
     assert 'cepheus_pool_init();' in tail
-    source = head + pool + entry_line + tail
+    # and frames without tearing (cepheus_flip.c); --no-flip leaves them out
+    flip = '' if '--no-flip' in sys.argv else open(os.path.join(HERE, 'cepheus_flip.c')).read()
+    source = head + pool + flip + entry_line + tail
     K, D = MachO(open(kernel, 'rb').read()), compile_driver(source)
     ksym = {}
     for name, t, _, v in K.sym:
@@ -194,6 +201,24 @@ def main():
     for pc in calls:
         K.word(pc, NOP)
     K.word(hook[0][0], 0x94000000 | (entry - hook[0][0]) >> 2 & 0x3ffffff)
+    ours = {n: at[sc - 1] + v - D.sect[sc - 1]['addr'] for n, t, sc, v in D.sym if t & 0x0e}
+    starts = sorted({v for vs in ksym.values() for v in vs})
+    for inside, called, new, count in REDIRECT if flip else ():
+        a = ks(inside); z = next(v for v in starts if v > a); found = []
+        for pc in range(a, z, 4):
+            w = K.word(pc)
+            if w >> 26 == 37 and pc + 4 * (((w & 0x3ffffff) ^ 0x2000000) - 0x2000000) == ks(called):
+                found.append(pc)
+        if new == '_cepheus_flip_now':          # only the first one, where x0 still is the AppleCLCD
+            assert found[0] == a + 0x38 and K.word(a + 0x2c) == 0xaa0003f3, 'not the vsyncFired expected'
+            # fNextVsync, fVsyncAbs, fPixels, fFlushTicks where cepheus_flip.c has them
+            assert [K.word(a + o) for o in (0x58, 0x44, 0x2a4, 0x2fc)] == [0xf9405269, 0xf84a8ec8, 0xf9408269, 0xb94e7268], \
+                [hex(K.word(a + o)) for o in (0x58, 0x44, 0x2a4, 0x2fc)]
+            found = found[:1]
+        assert found and count in (None, len(found)), f'{inside}: {len(found)} calls of {called}'
+        for pc in found:
+            K.word(pc, 0x94000000 | (ours[new] - pc) >> 2 & 0x3ffffff)
+        print(f'{len(found)} call(s) of {called} in {inside} -> {new} {ours[new]:#x}')
     open(out, 'wb').write(K.b)
     print(f'code {lo:#x}..{ta:#x} of {hi:#x}, variables {dlo:#x}..{da:#x} of {dhi:#x} and {ilo:#x}..{ia:#x}, '
           f'cepheus_touch_init {entry:#x} called from {hook[0][0]:#x}')

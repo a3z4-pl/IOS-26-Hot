@@ -83,6 +83,15 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   The fill is a layer of its own below the glass: set on the view's layer, its corner radius was gone minutes later while the fill stayed (square tiles).
   The letters in `/private/var/local/lekkie-szklo` pick the parts at the next opening, `-` = full glass. Earlier Control Center numbers in this file were
   taken with a drag that pages on to the media page (one tile), so do not compare them with these.
+- **Frames without tearing (2026-12-29, `tools/cepheus_flip.c`, in `mios29` and `mios29-828`, not booted yet).**
+  Cause, read in the code and on the phone: `sweet_gpu_present` scales every frame into the one buffer the panel is being sent from, and the
+  vsync timer is a free 16.667 ms clock. Observed on the running phone: VIG0 alone scans the full width; its SRC0_ADDR (0x0ae05014) is taken
+  between frames after CTL_0's flush bit 0, which reads 0 again then; the display's SMMU context (CB2, SID 0x800/0x420) has SCTLR.M = 0;
+  pointing the pipe at 0x9da00000 and back worked; INTF_1's 0x0ae6ba98 runs 2340..~4693 between TE pulses (136 cycles of 19.2 MHz a step).
+  Now: three buffers (0x9d000000, 0x9c000000, 0x9da00000), a kernel thread that shows a buffer once its fence has landed, one a refresh, and the
+  timer held at TE + 1 ms. With no buffer free the frame waits as fDirty (fFlushTicks) for a later tick. `inject-touch.py` puts it in without a Mac
+  and redirects the calls. Checked only against an artificial panel on the PC: never drew into the visible buffer, GPU times 2-40 ms.
+  Off: boot-args `cepflip=0`, `cepvsync=0` (timer only). Tools that read the panel's memory must ask 0x0ae05014 where it is.
 - **Light App Library and an optional 828x1792 screen (2026-12-29; library live on the phone, both in images not booted yet: `mios28`, `mios28-828`).**
   Observed: dragging the App Library with its glass 36-39 fps (75-112 of ~190 frames over 25 ms), with `lekkie.h`'s flat tiles ~54 fps
   (1-2 over 25 ms); backboardd's thread 21 -> 14 ms a frame. The category tiles and the search field get a translucent fill with a thin rim, the
