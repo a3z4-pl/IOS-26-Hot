@@ -5,6 +5,12 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 23:30, camera step 3: continuous frames, and iOS's own camera service takes them (live test; `mios46` built, not booted).** Observed: `aparat strumien` 149 frames in 5002 ms, none dropped, no errors, three buffers round robin;
+  `aparat usluga` copies them to shared memory (`phone/tools/aparat-wspolny.h`) while a reader's heartbeat is fresh and powers the camera down 2 s after it stops. `cameracaptured` with an injected capture device (based on HakiOS nabu,
+  APSL 2.0) was registered live through launchd, ran as `mobile`, opened the shared memory, read exposure and gain, and the Camera app built its photo session.
+  iPhone 11 Pro (D421) specific: `optimizeBandwidthForPreviewOutput` has to answer NO, or the cost of a missing "IntermediateTap" output throws "Unknown pixel format". The build then stopped at the audio session (-12786):
+  jobs registered live do not see system services (a probe job got "Unknown service name" for `com.apple.trustd` too), so the job has to be in the boot image's `launchd.plist`. No preview has been seen yet.
+
 - **2026-12-30 23:10, main camera, step 2: a real 4000x3000 RAW10 frame under iOS, on the first capture that got its buffer.** `aparat klatka TABLE OUT [gain [settle]]` (`phone/tools/cepheus-aparat.c`), still userland and `/dev/pmem` only.
   Path: CSIPHY 1 (C-PHY, 3 trios, settle 0x0e) -> CSID 1 RDI0 -> IFE 1 WM0 -> own SMMU bank. Observed: 30 fps by the sensor's frame counter, ECC and CRC errors 0, buffer done, line pitch 5008, picture right with RGGB (converter: averages 2x2, grey-world),
   phone and interface kept running, everything powered down again. Tested before on a PC fake with a failure injected at each step. The phone had no eight free contiguous 2 MB blocks after hours of use, so the buffer is made of 256 KB..2 MB pieces behind 4 KB pages.

@@ -1,6 +1,7 @@
 /*
- * aparat [stan | id | klatka TABLE OUT [gain [settle]]]  Mi 9 (cepheus) main camera: power the Sony IMX586, read its chip ID,
- * optionally take one 4000x3000 RAW10 frame, power it down.
+ * aparat [stan | id | klatka TABLE OUT [gain [settle]] | strumien TABLE SECONDS | usluga TABLE]  Mi 9 (cepheus) main camera: power the Sony IMX586, read its chip ID,
+ * optionally take one 4000x3000 RAW10 frame, power it down. strumien: frames into shared memory (aparat-wspolny.h) for a while;
+ * usluga: the same whenever a reader asks for them.
  *
  * Pins and rails: cepheus-sm8150-camera-sensor-mtp.dtsi (cam-sensor@0), cepheus-pinctrl.dtsi, pinctrl-sm8150.c.
  * Clock and CCI sequence: project-relish sweet_camhw.c (OnePlus 7 Pro, same SoC, sensor, CCI 0 master 1, MCLK1, reset 30).
@@ -10,10 +11,22 @@
  * The lens motor is not touched.
  */
 typedef unsigned int u32; typedef unsigned long long u64;
+#include "aparat-wspolny.h"
 #ifndef TEST
 int open(const char *, int, ...); long pread(int, void *, unsigned long, long); long pwrite(int, const void *, unsigned long, long);
 int ioctl(int, unsigned long, ...); int printf(const char *, ...); int fflush(void *); int usleep(u32); int strcmp(const char *, const char *); int atoi(const char *); int close(int); long read(int, void *, unsigned long); long write(int, const void *, unsigned long);
-void *signal(int, void *); void sync(void);
+void *signal(int, void *); void sync(void); int shm_open(const char *, int, ...); int ftruncate(int, long); void *mmap(void *, unsigned long, int, int, int, long);
+unsigned short umask(unsigned short); u64 mach_absolute_time(void); int mach_timebase_info(u32 *);
+static u64 teraz(void) { return mach_absolute_time(); }
+static u64 na_ns(u64 t) { static u32 b[2]; if (!b[1]) mach_timebase_info(b); return t * b[0] / b[1]; }
+static struct ap_wspolna *wspolna(void)
+{
+	umask(0); int f = shm_open(AP_NAZWA, 0x202, 0666);	/* read and write, create */
+	if (f < 0) return 0;
+	ftruncate(f, AP_ROZMIAR);				/* refused once it has its size */
+	void *m = mmap(0, AP_ROZMIAR, 3, 1, f, 0); close(f);
+	return m == (void *)-1 ? 0 : m;
+}
 static int fd;
 static int zle_io;
 static u32 rd(u32 a) { u32 v = 0xffffffff; if (pread(fd, &v, 4, a) != 4) zle_io = 1; return v; }
@@ -39,6 +52,8 @@ _Static_assert(sizeof(struct rpmh) == 0x34, "rpmh");
 #include <stdlib.h>
 #include <fcntl.h>
 u64 alokuj(u64, u64); void zwolnij(u64); int pam_pisz(u64, const void *, u32); int pam_czytaj(u64, void *, u32);
+u64 teraz(void); struct ap_wspolna *wspolna(void);
+#define na_ns(x) (x)
 extern int zle_io; u32 rd(u32); void wr(u32, u32); int szyna(const char *, u32, const u32 *, const u32 *);
 #define usleep(x) ((void)(x))
 #endif
@@ -115,10 +130,13 @@ static int czytaj(u32 sid, u32 reg, u32 n)
 #define IOVA 0x10000000u
 #define SKOK 5008u			/* 4000 RAW10 pixels = 5000 bytes, padded to 16 */
 #define CZASTKA 0x40000u			/* 256 KB; a piece is 1, 2, 4 or 8 of them */
-#define CZASTEK 60			/* 15 MB, the frame is 14.3 */
+#define NAKLATKE 60			/* 15 MB, the frame is 14.3 */
+#define NB 3
+#define CZASTEK (NAKLATKE * NB)
+#define ODSTEP 0x1000000u		/* 16 MB of camera addresses to a frame */
 static unsigned short tab[2048][2]; static int tab_n;
 static u64 blok[CZASTEK], gdzie[CZASTEK], tablice; static int smr = -1; static u32 cbp;
-static int wzmocnienie = 896, ustalenie = 0x0e;
+static int wzmocnienie = 896, ustalenie = 0x0e, bufory = 1; static u32 sekundy, dl_min = 3000; static struct ap_wspolna *W;
 
 /* sensor writes, 16 to a queue batch, on master 1 queue 0 */
 static int zapisz(const unsigned short (*t)[2], int n)
@@ -137,6 +155,7 @@ static int zapisz(const unsigned short (*t)[2], int n)
 	}
 	return 0;
 }
+static u32 teraz_linie, teraz_wzm, teraz_dl;
 static int pll(u32 b, u32 l, u32 alfa, u32 dziel, const char *n)
 {
 	if ((rd(b) >> 31) && (rd(b) & 1)) { printf("  %s juz chodzi, nie nasz\n", n); return 1; }
@@ -203,23 +222,23 @@ static int ife(void)
 	wr(IFE + 0x2218, 0); wr(IFE + 0x2214, IOVA); wr(IFE + 0x2258, SKOK * 3000); wr(IFE + 0x2208, 0); wr(IFE + 0x4ac, 2);
 	return 0;
 }
-/* 32-bit addresses, 4K granule: L1, L2 and eight L3 pages; only our pieces are reachable for the camera */
+/* 32-bit addresses, 4K granule: L1, L2 and eight L3 pages to a frame; only our pieces are reachable for the camera */
 static int pamiec(void)
 {
-	static u64 t[5120]; static unsigned char p[65536]; u32 ile = 8, n = 0;
+	static u64 t[512 * (2 + 8 * NB)]; static unsigned char p[65536]; u32 ile = 8, n = 0, ma = NAKLATKE * (u32)bufory;
 	if (!(tablice = alokuj(sizeof(t), 16384))) { printf("  brak pamieci na tablice\n"); return 1; }
-	for (u32 i = 0; i < 5120; i++) t[i] = 0;
+	for (u32 i = 0; i < sizeof(t) / 8; i++) t[i] = 0;
 	for (u32 i = 0; i < sizeof(p); i++) p[i] = 0x5a;
 	t[IOVA >> 30] = (tablice + 4096) | 3;
-	for (u32 i = 0; i < 8; i++) t[512 + ((IOVA >> 21) & 511) + i] = (tablice + 4096 * (2 + i)) | 3;
-	for (u32 c = 0; c < CZASTEK;) {
-		u64 pa = c + ile <= CZASTEK ? alokuj((u64)ile * CZASTKA, 0) : 0;
+	for (u32 i = 0; i < 8 * NB; i++) t[512 + ((IOVA >> 21) & 511) + i] = (tablice + 4096 * (2 + i)) | 3;
+	for (u32 c = 0; c < ma;) {
+		u64 pa = c + ile <= ma ? alokuj((u64)ile * CZASTKA, 0) : 0;
 		if (!pa) { if (ile == 1) { printf("  brak pamieci po %u kawalkach\n", n); return 1; } ile /= 2; continue; }
 		blok[n++] = pa;
 		for (u32 k = 0; k < ile; k++, c++) gdzie[c] = pa + (u64)k * CZASTKA;
 	}
-	for (u32 c = 0; c < CZASTEK; c++) {
-		for (u32 k = 0; k < 64; k++) t[1024 + c * 64 + k] = (gdzie[c] + k * 4096) | 0x643;	/* page, RW, outer shareable, AF, attribute 0 */
+	for (u32 c = 0; c < ma; c++) {
+		for (u32 k = 0; k < 64; k++) t[1024 + c / NAKLATKE * 4096 + c % NAKLATKE * 64 + k] = (gdzie[c] + k * 4096) | 0x643;	/* page, RW, outer shareable, AF, attribute 0 */
 		for (u32 o = 0; o < CZASTKA; o += sizeof(p)) if (pam_pisz(gdzie[c] + o, p, sizeof(p))) return 1;
 	}
 	printf("  bufor w %u kawalkach, najmniejszy %u KB\n", n, ile * 256);
@@ -259,7 +278,7 @@ static int zapisz_plik(const char *plik)
 {
 	static unsigned char b[65536]; u32 zostalo = SKOK * 3000, zmienione = 0; int f = open(plik, 0x601, 0600);	/* write, create, truncate */
 	if (f < 0) return 1;
-	for (int i = 0; i < CZASTEK && zostalo; i++) for (u32 o = 0; o < CZASTKA && zostalo; o += sizeof(b)) {
+	for (int i = 0; i < NAKLATKE && zostalo; i++) for (u32 o = 0; o < CZASTKA && zostalo; o += sizeof(b)) {
 		u32 n = zostalo < sizeof(b) ? zostalo : (u32)sizeof(b);
 		if (pam_czytaj(gdzie[i] + o, b, n) || write(f, b, n) != (long)n) { close(f); return 1; }
 		for (u32 k = 0; k < n; k++) zmienione += b[k] != 0x5a;
@@ -267,6 +286,60 @@ static int zapisz_plik(const char *plik)
 	}
 	close(f); printf("  zapisane %u B, zmienione %u\n", SKOK * 3000, zmienione);
 	return zmienione < SKOK * 1500;
+}
+static int ekspozycja(u32 linie, u32 wzm, u32 dl)
+{
+	if (wzm < 256) wzm = 256;
+	if (wzm > 4096) wzm = 4096;
+	if (linie < 8) linie = 8;
+	if (linie > 4 * dl_min - 48) linie = 4 * dl_min - 48;
+	if (dl < dl_min) dl = dl_min;
+	if (dl < linie + 48) dl = linie + 48;
+	if (dl > 4 * dl_min) dl = 4 * dl_min;
+	u32 kod = 1024 - (1024 * 256 + wzm / 2) / wzm; if (kod > 960) kod = 960;
+	const unsigned short e[8][2] = { { 0x104, 1 }, { 0x340, (unsigned short)(dl >> 8) }, { 0x341, (unsigned short)(dl & 255) }, { 0x202, (unsigned short)(linie >> 8) },
+		{ 0x203, (unsigned short)(linie & 255) }, { 0x204, (unsigned short)(kod >> 8) }, { 0x205, (unsigned short)(kod & 255) }, { 0x104, 0 } };
+	if (zapisz(e, 8)) return 1;
+	teraz_linie = linie; teraz_wzm = 256 * 1024 / (1024 - kod); teraz_dl = dl;
+	return 0;
+}
+/* frames go round NB buffers: the write master takes a new address at a frame's start and says when a frame is whole */
+static int petla(void)
+{
+	int czeka = -1, kol[2] = { 0, 0 }, nk = 0, bylo = 0; u32 zgub = 0, ust = W->ust_nr, bledy = 0, ns_linii = 1000000000u / 30 / dl_min; u64 start = teraz(), ostatnia = start, kop = 0, meldunek = start; u64 nr0 = W->nr;
+	W->dl_min = dl_min;
+	for (;;) {
+		u64 t = teraz();
+		if (sekundy ? na_ns(t - start) > sekundy * 1000000000ull : (t > W->bicie && na_ns(t - W->bicie) > 2000000000ull)) break;
+		if (na_ns(t - ostatnia) > 1500000000ull) { printf("  klatki ustaly po %d\n", bylo); return 1; }
+		u32 s0 = rd(IFE + 0x6c), s1 = rd(IFE + 0x70), b0 = rd(IFE + 0x205c), b1 = rd(IFE + 0x2060), b2 = rd(IFE + 0x2064), f = rd(cbp + 0x58) & ~0x600u;
+		if (s0 | s1) { wr(IFE + 0x64, s0); wr(IFE + 0x68, s1); wr(IFE + 0x58, 1); }
+		if (b0 | b1 | b2) { wr(IFE + 0x2050, b0); wr(IFE + 0x2054, b1); wr(IFE + 0x2058, b2); wr(IFE + 0x2068, 1); }
+		if (f || zle_io) { printf("  smmu blad %x, adres %x\n", f, rd(cbp + 0x60)); return 1; }
+		bledy |= s1 | b2;
+		int gotowa = -1;
+		if ((b1 & 1) && nk) {
+			gotowa = kol[0]; kol[0] = kol[1]; nk--;
+			u64 d = na_ns(t - ostatnia), chce = (u64)teraz_dl * ns_linii; if (bylo && d > chce * 3 / 4 && d < chce * 5 / 4) ns_linii = (u32)((ns_linii * 15ull + d / teraz_dl) / 16);
+			ostatnia = t;
+		}
+		if ((s0 & 0x20) && czeka >= 0) { if (nk == 2) { kol[0] = kol[1]; nk = 1; zgub++; } kol[nk++] = czeka; czeka = -1; }
+		if (czeka < 0) for (int b = 0; b < NB; b++) if (b != gotowa && !(nk > 0 && b == kol[0]) && !(nk > 1 && b == kol[1])) {
+			wr(IFE + 0x2214, IOVA + (u32)b * ODSTEP); wr(IFE + 0x4ac, 2); czeka = b; break; }
+		if (gotowa >= 0) {
+			u32 s = (W->najnowszy + 1) % AP_SLOTY; struct ap_klatka *k = &W->kl[s]; unsigned char *cel = (unsigned char *)W + AP_DANE + s * AP_SLOT;
+			k->nr = 0; __sync_synchronize();
+			for (u32 o = 0; o < SKOK * 3000; o += CZASTKA) { u32 n = SKOK * 3000 - o < CZASTKA ? SKOK * 3000 - o : CZASTKA; if (pam_czytaj(gdzie[(u32)gotowa * NAKLATKE + o / CZASTKA], cel + o, n)) return 1; }
+			k->czas = t; k->linie = teraz_linie; k->wzm = teraz_wzm; k->dlugosc = teraz_dl; k->linia_ns = ns_linii; __sync_synchronize();
+			k->nr = ++W->nr; __sync_synchronize(); W->najnowszy = s; W->stan = 1; bylo++; kop += teraz() - t;
+		}
+		if (W->ust_nr != ust) { ust = W->ust_nr; if (ekspozycja(W->ust_linie, W->ust_wzm, W->ust_dl)) bledy |= 1u << 30; }
+		if (na_ns(t - meldunek) > 10000000000ull) { meldunek = t; printf("  klatek %d, zgubione %u, bledy %x, linia %u ns, ekspozycja %u/%u, wzm %u\n", bylo, zgub, bledy, ns_linii, teraz_linie, teraz_dl, teraz_wzm); fflush(0); }
+		usleep(2000);
+	}
+	u64 d = na_ns(teraz() - start) / 1000000;
+	printf("STRUMIEN: %d klatek w %u ms, zgubione %u, bledy %x, linia %u ns, kopia sredni czas %u us, numery od %u\n", bylo, (u32)d, zgub, bledy, ns_linii, bylo ? (u32)(na_ns(kop) / 1000 / (u32)bylo) : 0, (u32)nr0 + 1);
+	return bylo == 0;
 }
 static const u32 k_rcg[] = { 0xa064, 0x6028, 0xb034, 0xb010, 0xc170 }, k_br[] = { 0xb058, 0xb028, 0xb054, 0xb04c, 0x6040, 0x6044, 0xc18c };
 static int klatka(const char *plik)
@@ -293,6 +366,13 @@ static int klatka(const char *plik)
 	KROK("k6 czujnik, %d zapisow\n", tab_n); strumien = 1;
 	if (zapisz((const void *)tab, tab_n) || zapisz(eksp, 2)) goto zeg;
 	usleep(5000); if (zapisz(on, 1)) goto zeg;
+	if (!plik) {
+		KROK("k7 strumien\n");
+		for (u32 i = 0; i < 3; i++) wr(IFE + 0x2050 + 4 * i, ~0u);
+		wr(IFE + 0x2068, 1); wr(IFE + 0x2208, 3);
+		w = petla(); liczniki("koniec strumienia"); W->stan = w ? 2 : 0;
+		goto zeg;
+	}
 	for (int i = 0; i < 4; i++) { usleep(100000); printf("  klatek czujnika %d\n", czytaj(0x1a, 5, 1)); }
 	liczniki("strumien");
 	KROK("k7 klatka do pamieci\n");
@@ -316,11 +396,11 @@ zeg:
 	if (p4) pll_stop(CC + 0x4000);
 	if (p0) pll_stop(CC);
 	wr(GCC + 0xb030, hf); wr(GCC + 0xb034, sf);
-	if (!(w & 1)) { KROK("k9 zapis pliku\n"); w |= zapisz_plik(plik); }
+	if (!(w & 1) && plik) { KROK("k9 zapis pliku\n"); w |= zapisz_plik(plik); }
 pam:
 	if (w & 2) { printf("  zegary nie wrocily, pamiec zostaje przydzielona\n"); return w; }
-	for (int i = 0; i < CZASTEK; i++) zwolnij(blok[i]);
-	zwolnij(tablice);
+	for (int i = 0; i < CZASTEK; i++) { zwolnij(blok[i]); blok[i] = 0; }
+	zwolnij(tablice); tablice = 0; smr = -1;
 	return w;
 }
 
@@ -358,7 +438,7 @@ static int id(const char *plik)
 	for (int i = 0; i < 5 && numer < 0; i++) { numer = czytaj(0x1a, 0x0016, 2); if (numer < 0) usleep(2000); }
 	printf("NUMER CZUJNIKA: %x %s\n", numer, numer == 0x586 ? "= IMX586" : "(oczekiwane 586)");
 	wynik = numer != 0x586;
-	if (!wynik && plik) wynik = klatka(plik);
+	if (!wynik && (plik || W)) wynik = klatka(plik);
 koniec:
 	KROK("9 wylaczam\n");
 	wyjscie(P_RESET, 0); usleep(2000);
@@ -394,6 +474,31 @@ int main(int argc, char **argv)
 		for (int i = 0; i < tab_n; i++) if (tab[i][0] == 0x100) { printf("tablica nie moze wlaczac strumienia\n"); return 1; }
 		for (int i = 1; i < 16; i++) if (i != 9) signal(i, (void *)1);
 		return id(argv[3]);
+	}
+	if (argc >= 3 && ((argc == 4 && !strcmp(argv[1], "strumien")) || (argc == 3 && !strcmp(argv[1], "usluga")))) {
+		int t = open(argv[2], 0); long n = t < 0 ? -1 : read(t, tab, sizeof(tab)); if (t >= 0) close(t);
+		if (n < 400 || (n & 3) || n == sizeof(tab) || !(W = wspolna())) { printf("zla tablica albo brak pamieci wspolnej\n"); return 1; }
+		tab_n = (int)(n / 4); u32 l = 0, lk = 0, g = 0;
+		for (int i = 0; i < tab_n; i++) {
+			u32 a = tab[i][0], v = tab[i][1] & 255;
+			if (a == 0x100) { printf("tablica nie moze wlaczac strumienia\n"); return 1; }
+			if (a == 0x340) l = v << 8 | (l & 255); if (a == 0x341) l = (l & 0xff00) | v; if (a == 0x202) lk = v << 8 | (lk & 255); if (a == 0x203) lk = (lk & 0xff00) | v;
+			if (a == 0x204) g = v << 8 | (g & 255); if (a == 0x205) g = (g & 0xff00) | v;
+		}
+		if (l < 3000 || l > 16000) { printf("zla dlugosc klatki %u\n", l); return 1; }
+		dl_min = teraz_dl = l; teraz_linie = lk; wzmocnienie = 512; teraz_wzm = 512; (void)g;
+		W->magia = AP_MAGIA; bufory = NB;
+		for (int i = 1; i < 16; i++) if (i != 9) signal(i, (void *)1);
+		if (argc == 4) { sekundy = (u32)atoi(argv[3]); if (!sekundy || sekundy > 120) sekundy = 5; return id(0); }
+		for (int zle = 0;;) {
+			u64 t = teraz();
+			if (W->bicie && (W->bicie >= t || na_ns(t - W->bicie) < 1000000000ull)) {
+				u64 nr = W->nr; int w = id(0); W->stan = w ? 2 : 0;
+				if (w & 6) { printf("stan sprzetu niepewny, koncze\n"); fflush(0); for (;;) usleep(1000000); }
+				zle = w && W->nr == nr ? zle + 1 : 0; if (zle >= 3) { printf("trzy nieudane starty, przerwa 60 s\n"); fflush(0); for (int i = 0; i < 60; i++) usleep(1000000); zle = 0; }
+			}
+			usleep(30000);
+		}
 	}
 	stan(); return 0;
 }
