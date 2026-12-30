@@ -5,6 +5,10 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 17:45, `mios42` is in `recovery` and runs; the battery was replaced.** After a full power-off: touch works (user), video and landscape full screen work from the first start (60 updates/s,
+  no new sound gaps while playing). The new battery: `bms/` in TWRP says 3259 of 3300 mAh, 0 cycles, so the image now has `cepfcc=3300 cepcyc=0`. It charges under both systems (iOS: 865 mA from a PC port).
+  Still seen: `analyticsd` crashes three times at boot, `mobileassetd` once.
+
 - **2026-12-30 13:00, landscape full screen no longer freezes the picture (live, in `mios42`).** The user went to full screen: sound and video went on, but the panel kept an old frame. iOS set the display's
   orientation to 90 degrees; with framebuffer compression off (`CA_DISABLE_FRAMEBUFFER_COMPRESSION=1`, set by this port) Core Animation then draws into a buffer the GPU is to rotate (MTLTextureDescriptor `rotation`), which
   Adreno cannot do, so each 1792-wide texture over the 828-wide surface was refused. `warstwa.h` now answers every `-[CAWindowServerDisplay setOrientation:]` with orientation 0: the layer tree is rotated already.
