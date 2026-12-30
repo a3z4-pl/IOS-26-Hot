@@ -46,6 +46,45 @@ def _load_tweaks_module():
     return mod
 
 
+class SavingFiles:
+    """Passes reads on to the image and keeps what they gave, failures too."""
+    def __init__(self, hfs, out):
+        self.hfs, self.out, self.got = hfs, out, {}
+
+    def read_file(self, path):
+        try:
+            self.got[path] = self.hfs.read_file(path)
+        except Exception as e:
+            self.got[path] = (type(e).__name__, str(e))
+            raise
+        return self.got[path]
+
+    def close(self):
+        import pickle
+        with open(self.out, 'wb') as f:
+            pickle.dump(self.got, f)
+        self.hfs.close()
+
+
+class SavedFiles:
+    """The files SavingFiles kept, in place of the 28 GB image."""
+    def __init__(self, path):
+        import pickle
+        with open(path, 'rb') as f:
+            self.got = pickle.load(f)
+
+    def read_file(self, path):
+        r = self.got.get(path)
+        if r is None:
+            sys.exit(f'{path} is not among the saved files: read it from the phone or the image')
+        if len(r) == 2:
+            raise {'FileNotFoundError': FileNotFoundError, 'KeyError': KeyError}.get(r[0], FileNotFoundError)(r[1])
+        return r
+
+    def close(self):
+        pass
+
+
 class HFSReadOnly:
     """Minimal read-only HFS+/HFSX catalog + data fork reader (never writes or mounts)."""
 
@@ -470,6 +509,7 @@ def main():
     ap.add_argument('-o', '--output', default='work/boot/ios26-overlay.tar', help='output POSIX ustar archive')
     ap.add_argument('--root-img', default=os.path.expanduser('~/ios26-root-rmx1931.img'),
                     help='read-only HFS+/HFSX rootfs image to extract launchd.plist from')
+    ap.add_argument('--save-root-files', help='write the files read from --root-img to this .pkl; it can then stand in for the image')
     ap.add_argument('--launchd-plist', help='optional pre-extracted launchd.plist (overrides --root-img)')
     ap.add_argument('--hotmetal2', '--sweetmetal2', dest='hotmetal2',
                     help='optional path to HotMetal2.bundle to stage under /System/Library/Extensions')
@@ -532,7 +572,9 @@ def main():
             raw_plist = f.read()
         uid, gid, mode = 0, 80, 0o644
     else:
-        hfs = HFSReadOnly(args.root_img)
+        hfs = SavedFiles(args.root_img) if args.root_img.endswith('.pkl') else HFSReadOnly(args.root_img)
+        if args.save_root_files:
+            hfs = SavingFiles(hfs, args.save_root_files)
         try:
             raw_plist, uid, gid, mode = hfs.read_file('/System/Library/xpc/launchd.plist')
             for sv_rel in ('/System/Library/CoreServices/SystemVersion.plist',
