@@ -5,6 +5,9 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 22:56, `mios45` is in `recovery` and runs, Relish is the default from the first start.** After a full power-off: touch works and it is "smoother, not ideal, but better" (user). Photos, Safari and Maps draw
+  right (screenshots), no backboardd or SpringBoard crash in the first 20 minutes. Still crashing once or twice at boot: `analyticsd`, `mobileassetd`. The restart warning in the entry below no longer applies.
+
 - **2026-12-30 22:35, Relish (native Metal driver, no Vulkan) is the default for backboardd on the phone (live; bridge and wrapper in `mios45`, built, not booted).** File `/private/var/local/relish-backboardd`
   selects it; delete it and restart backboardd for the old driver. Guard: every start appends a byte to `relish-proby-backboardd`, at 3 the old driver is used, 45 s of work deletes the file (seen both ways).
   Observed, app opening zoom, alternating runs: Relish 46-53 fps, frames over 20 ms 10-16 %; old driver 30-44 fps, 35-76 %. Mixed use, 6 rounds (5 apps, Control Center, switcher): no crash, GPU pool peak constant at 580 MB.
