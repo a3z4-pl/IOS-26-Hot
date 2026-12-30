@@ -5,6 +5,11 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 13:00, landscape full screen no longer freezes the picture (live, in `mios42`).** The user went to full screen: sound and video went on, but the panel kept an old frame. iOS set the display's
+  orientation to 90 degrees; with framebuffer compression off (`CA_DISABLE_FRAMEBUFFER_COMPRESSION=1`, set by this port) Core Animation then draws into a buffer the GPU is to rotate (MTLTextureDescriptor `rotation`), which
+  Adreno cannot do, so each 1792-wide texture over the 828-wide surface was refused. `warstwa.h` now answers every `-[CAWindowServerDisplay setOrientation:]` with orientation 0: the layer tree is rotated already.
+  Seen: full screen plays (30 updates/s, GPU 31 %, 54 % of a core), its controls take touches, leaving it works. Switch: `/private/var/local/bez-obrotu`. Other landscape apps not checked.
+
 - **2026-12-30 12:50, video plays (YouTube, picture and sound).** `mios41` is in `recovery` and runs. Hiding the display key stopped the first abort of `mediaplaybackd`; then it hung in `PKDGetSystemCPC` (a Mach
   request, very likely to `com.apple.lskdd`) until CoreMedia's 30 s watchdog killed it, because the stand-in in `mios41` only slept. `phone/tools/cepheus-idle.c` now receives each request and destroys it, so the
   caller gets an error at once: video starts. Live on the phone; in `mios42` (built, NOT started). **A start of `mios41` puts the sleeping one back and video hangs again.** Measured over 12 s of playback: sound
