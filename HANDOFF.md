@@ -5,6 +5,10 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 12:40, where the long hitches come from.** Opening/closing an app: gaps of 150-250 ms, all at the moment a gesture starts or ends, none explained by other processes. SpringBoard's main thread
+  computes the switcher layout there (profile: hundreds of small calls, objc_msgSend on top with 10 %, no hot spot). `lskdd` died and was restarted every second (701 times in 24 min): replacing it with a program
+  that only sleeps (`phone/tools/cepheus-idle.c`, in `mios41`) did NOT change the hitches (A/B, 2 rounds), but launchd's load at rest is now 0.6 % of a core (about 3 % on average before). At rest the whole system uses 35 % of a core.
+
 - **2026-12-30 12:30, HotStore installs big apps; YouTube 21.51.1 starts; video still black (fix in `mios41`, NOT started yet).**
   1. Installs of a big .ipa stopped without a message: launchd gives `hotstored` 64 MB and jetsam killed it while signing (`crossed memory high watermark (64 MB)`, reason 7). With 1024 MB set live the same
      file installed. In the image the job runs through `phone/tools/cepheus-limit.c` (`limit 1024 hotstored`; seen: after exec the limit reads -1, none). Leftovers of killed jobs stay in
