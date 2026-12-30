@@ -5,6 +5,10 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 23:10, main camera, step 1: the IMX586 answers under iOS.** `aparat id` (`phone/tools/cepheus-aparat.c`, userland, `/dev/pmem` only, no new kernel) powers the sensor, reads register 0x0016 = 0x0586 and powers it down;
+  one run, right at the first try, pins and GCC clocks read back as before, phone and interface kept running. Observed: titan_top GDSC was off (0x22f001), CCI version 0x10070000. Supplies (device tree): S5A (always on), L17A at 2856 mV + TLMM 59,
+  1.8 V switch TLMM 132, reset 30, MCLK1 on 14, CCI 0 master 1 on 19/20. L17A stays voted after the run (its earlier vote cannot be read). Sequence after project-relish `sweet_camhw.c`. Not done: streaming, frames, lens, the iOS side.
+
 - **2026-12-30 22:56, `mios45` is in `recovery` and runs, Relish is the default from the first start.** After a full power-off: touch works and it is "smoother, not ideal, but better" (user). Photos, Safari and Maps draw
   right (screenshots), no backboardd or SpringBoard crash in the first 20 minutes. Still crashing once or twice at boot: `analyticsd`, `mobileassetd`. The restart warning in the entry below no longer applies.
 
