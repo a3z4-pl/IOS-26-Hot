@@ -5,7 +5,12 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
-- **2026-12-30 01:10, why the phone got slow after a while: the memory bus stayed at its idle vote (fix built, NOT started yet).** Observed on mios39: at 2062 s `SWEET RPMH: timeout; TCS quarantined`, then
+- **2026-12-30 01:06, `mios40` runs from `recovery` (written and read back 00:58).** Observed: Wi-Fi joined by itself within 37 s of boot (-72 dBm this time, so the +10 dB change is not proven by it), no ghost
+  fingers, `gps-mi9` started by launchd and follows the arrow (no fix yet indoors in 97 s), Maps draws. Bus votes: about 2000 sent from userland through the same routine; twice
+  `cepheus rpmh: vote ... was over before the first look` where the old code would have quarantined the channel, and everything went on. App switcher 47-56 fps (37-39 in the slow state), copying a frame
+  2.3-2.45 ms (8-9). Three `analyticsd` crashes at 74 s, not looked into. `dual-zapis.sh` on the PC had to learn the `userdata` partition name.
+
+- **2026-12-30 01:10, why the phone got slow after a while: the memory bus stayed at its idle vote (fixed in mios40).** Observed on mios39: at 2062 s `SWEET RPMH: timeout; TCS quarantined`, then
   `cepheus calm: low, bus 60` and `off`. Copying one frame to the panel took 2.2-2.5 ms in every busy window before that second and 8-9 ms in every one after it; `membw` reads 6.8-7.5 GB/s (18+ normally), the
   app switcher runs 37-39 fps instead of 50-52. Restarting the interface does not help, only a reboot does. The vote itself had worked: `rh_send_cmds` never sees the interrupt bit (it masks it; irq=0 also in
   every good vote) and so needs to catch the TCS busy; one that finishes before the first look is called a timeout, and the quarantine then refuses the vote back up. `tools/cepheus_rpmh.c` replaces the
