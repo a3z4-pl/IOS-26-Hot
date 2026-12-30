@@ -176,6 +176,7 @@ static void rdzen(void)
 	snprintf(b, sizeof(b), "rdzen 7: %d, errno %d", e, e ? *__error() : 0); dziennik(b);
 }
 #include "rdzen-sb.h"
+#include "przerwa.h"
 /* 1 = obraz ma już dokładnie tę zawartość */
 static int zbedna(VkBuffer b, VkImage i, u64 off, unsigned rl, unsigned rh, VkOffset3D o, VkExtent3D e)
 {

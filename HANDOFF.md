@@ -5,6 +5,11 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 19:25, shorter pause before an app opens (live; in `mios44`, built, not booted).** Observed: SpringBoard's transition request took 98-109 ms, now 61-70 ms (8 openings each way, alternating, same boot, no UI restart between).
+  `phone/turnip-wrapper/przerwa.h`: (1) SpringBoard's main thread is bound to cpu 7 only while the transition runs, then released (102 -> 83 ms); permanent binding got in backboardd's way. (2) The opening app's status bar
+  is built 150 ms later, when the zoom is already running in backboardd (83 -> 65 ms). Off switches, read live: `/private/var/local/bez-rdzenia`, `/private/var/local/bez-paska`; `przerwa-log` logs each transition.
+  The rest is flat (objc 29 %, malloc 8 %, logging about 8 %, no hot spot). The long gaps of `aplikacje.sh` include the stillness before the tap, so they overstate the pause.
+
 - **2026-12-30 18:35, 750x1624@2 canvas and cpu 7 pinning are live (`mios43m` in `recovery`, booted 18:19).** Observed: zoom when opening an app 40-48 fps (six runs) against 32-42 on `mios42`; app switcher frames over 25 ms 26 -> 18.
   Both changes came together, so their shares are not separated. The pause before the zoom (about 90-125 ms) and the worst gaps (150-230 ms) did not improve. SpringBoard's main thread on cpu 7 as well: zoom 43, 45 against 40, 40 fps,
   but more frames over 25 ms in the whole gesture (71, 80 against 52, 65), so it stays off.
