@@ -1,15 +1,18 @@
 /*
- * aparat [stan|id]  Mi 9 (cepheus) main camera, step 1: power the Sony IMX586, read its chip ID, power it down.
+ * aparat [stan | id | klatka TABLE OUT [gain [settle]]]  Mi 9 (cepheus) main camera: power the Sony IMX586, read its chip ID,
+ * optionally take one 4000x3000 RAW10 frame, power it down.
  *
  * Pins and rails: cepheus-sm8150-camera-sensor-mtp.dtsi (cam-sensor@0), cepheus-pinctrl.dtsi, pinctrl-sm8150.c.
  * Clock and CCI sequence: project-relish sweet_camhw.c (OnePlus 7 Pro, same SoC, sensor, CCI 0 master 1, MCLK1, reset 30).
  * Everything goes through /dev/pmem; every wait is bounded; the state is put back after a failure too.
- * No streaming, no lens motor, no memory writes by the camera.
+ * Frame path: CSIPHY 1 (C-PHY, 3 trios) -> CSID 1 RDI0 -> IFE 1 write master 0 -> our own SMMU tables -> pieces of 2 MB to 256 KB.
+ * TABLE (sensor registers, u16 address + u16 value) comes from the phone's own vendor files and is not in this repository.
+ * The lens motor is not touched.
  */
 typedef unsigned int u32; typedef unsigned long long u64;
 #ifndef TEST
 int open(const char *, int, ...); long pread(int, void *, unsigned long, long); long pwrite(int, const void *, unsigned long, long);
-int ioctl(int, unsigned long, ...); int printf(const char *, ...); int fflush(void *); int usleep(u32); int strcmp(const char *, const char *);
+int ioctl(int, unsigned long, ...); int printf(const char *, ...); int fflush(void *); int usleep(u32); int strcmp(const char *, const char *); int atoi(const char *); int close(int); long read(int, void *, unsigned long); long write(int, const void *, unsigned long);
 void *signal(int, void *); void sync(void);
 static int fd;
 static int zle_io;
@@ -23,12 +26,19 @@ static int szyna(const char *r, u32 n, const u32 *o, const u32 *v)
 	for (u32 i = 0; i < n; i++) { q.off[i] = o[i]; q.val[i] = v[i]; }
 	return ioctl(fd, 0x80345005ul, &q);	/* _IOW('P', 5, struct rpmh) */
 }
+static u64 alokuj(u64 ile, u64 rowno) { u64 q[3] = { ile, rowno, 0 }; return ioctl(fd, 0xc0185001ul, q) ? 0 : q[2]; }
+static void zwolnij(u64 pa) { if (pa) ioctl(fd, 0x80085002ul, &pa); }
+static int pam_pisz(u64 pa, const void *b, u32 n) { return pwrite(fd, b, n, (long)pa) != (long)n; }
+static int pam_czytaj(u64 pa, void *b, u32 n) { return pread(fd, b, n, (long)pa) != (long)n; }
 _Static_assert(sizeof(struct rpmh) == 0x34, "rpmh");
 #else
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
+#include <stdlib.h>
+#include <fcntl.h>
+u64 alokuj(u64, u64); void zwolnij(u64); int pam_pisz(u64, const void *, u32); int pam_czytaj(u64, void *, u32);
 extern int zle_io; u32 rd(u32); void wr(u32, u32); int szyna(const char *, u32, const u32 *, const u32 *);
 #define usleep(x) ((void)(x))
 #endif
@@ -97,7 +107,224 @@ static int czytaj(u32 sid, u32 reg, u32 n)
 	return zly || mam != n ? -1 : v;
 }
 
-static int id(void)
+/* ------------------------------------------------------------------ one frame */
+#define PHY  0x0ac66000u
+#define CSID 0x0acba000u
+#define IFE  0x0acb6000u
+#define SMMU 0x15000000u
+#define IOVA 0x10000000u
+#define SKOK 5008u			/* 4000 RAW10 pixels = 5000 bytes, padded to 16 */
+#define CZASTKA 0x40000u			/* 256 KB; a piece is 1, 2, 4 or 8 of them */
+#define CZASTEK 60			/* 15 MB, the frame is 14.3 */
+static unsigned short tab[2048][2]; static int tab_n;
+static u64 blok[CZASTEK], gdzie[CZASTEK], tablice; static int smr = -1; static u32 cbp;
+static int wzmocnienie = 896, ustalenie = 0x0e;
+
+/* sensor writes, 16 to a queue batch, on master 1 queue 0 */
+static int zapisz(const unsigned short (*t)[2], int n)
+{
+	const u32 q = 0x200;
+	for (int i = 0; i < n;) {
+		u32 st = 0; int k = n - i < 16 ? n - i : 16;
+		wr(CCI + 0xc08, ~0u); wr(CCI + 0xc14, ~0u); wr(CCI + 0xc00, 1);
+		wr(CCI + 0x310 + q, 1 | 0x1a << 4 | 3u << 16); wr(CCI + 0x310 + q, 6);
+		for (int j = i; j < i + k; j++) wr(CCI + 0x310 + q, 9 | 3u << 4 | (u32)(t[j][0] >> 8) << 8 | (u32)(t[j][0] & 255) << 16 | (u32)(t[j][1] & 255) << 24);
+		wr(CCI + 0x310 + q, 7); wr(CCI + 0x310 + q, 8 | 1u << 8);
+		wr(CCI + 0x300 + q, rd(CCI + 0x304 + q)); wr(CCI + 8, 1u << 2);
+		for (int j = 0; j < 1000; j++) { st = rd(CCI + 0xc0c); if (st & 0x60ef6000) break; usleep(50); }
+		if (!(st & 0x10000) || (st & 0x60ee6000)) { printf("  zapis od %x: stan %x\n", t[i][0], st); wr(CCI + 4, 0x3f001); return 1; }
+		i += k;
+	}
+	return 0;
+}
+static int pll(u32 b, u32 l, u32 alfa, u32 dziel, const char *n)
+{
+	if ((rd(b) >> 31) && (rd(b) & 1)) { printf("  %s juz chodzi, nie nasz\n", n); return 1; }
+	wr(b + 4, l); wr(b + 8, 0x44); wr(b + 0x40, alfa); wr(b + 0x18, 0x20485699); wr(b + 0x1c, 0x2267); wr(b + 0x20, 0x24);
+	wr(b + 0xc, dziel); wr(b + 0x10, 0x805); wr(b + 0x14, 0xd0); wr(b + 0x2c, 0x20);
+	wr(b, (rd(b) | 1u << 23) & ~1u); wr(b + 0x38, 0); wr(b, rd(b) | 4); wr(b + 0x38, 1);
+	if (czekaj(b, 1u << 31, 1u << 31)) return 1;
+	wr(b + 0xc, rd(b + 0xc) | 7); wr(b, rd(b) | 1);
+	return 0;
+}
+static void pll_stop(u32 b) { wr(b, rd(b) & ~1u); usleep(10); wr(b + 0x38, 0); wr(b, rd(b) & ~4u); }
+static int rcg(u32 cmd, u32 cfg) { wr(cmd + 4, cfg); wr(cmd, rd(cmd) | 1); return czekaj(cmd, 1, 0); }
+
+/* CSIPHY v1.1, C-PHY, one trio (cam_csiphy_1_1_hwreg.h csiphy_3ph_v1_1_reg): a = lane registers, b = common ones of the lane */
+static void trio(u32 a, u32 b)
+{
+	const struct { u32 r, v; } t[] = {
+		{ a + 0x44, 0xb6 }, { a + 0x5c, 0x40 }, { b + 0x90, 0 }, { b + 0x94, 0 }, { b + 0x98, 0 }, { b + 0x90, 0x48 }, { b + 0x94, 0x0f }, { b + 0x98, 0x0a },
+		{ b + 0x8c, 0x50 }, { b + 0x8c, 0x5f }, { a + 0x68, 0x8e }, { a + 0x6c, 0x59 }, { a + 4, 6 }, { a + 0xc, (u32)ustalenie & 255 }, { a + 8, 0 }, { a + 0x14, 0x20 },
+		{ a + 0x50, 0 }, { a + 0x88, 0 }, { a + 0x8c, 0x7f }, { a + 0x90, 0x7f }, { a + 0x18, 0x3e }, { a + 0x1c, 0x41 }, { a + 0x20, 0x41 }, { a + 0x24, 0x7f },
+		{ a + 0x28, 0 }, { a + 0x2c, 0 }, { a + 0x44, 0x32 }, { a + 0x60, 2 }, { a + 0xcc, 0x41 }, { a + 0x64, 0 }, { a + 0xdc, 0x50 }, { b + 0xb0, 0x40 }, { a + 0x5c, 0x40 },
+		{ b + 0xb0, 0x40 }, { b + 0x80, 0 }, { b + 0xb0, 0x23 }, { a + 0x5c, 0x40 }, { b + 0x84, 0 }, { b + 0x88, 4 }, { b + 0xac, 0x55 }, { a + 0xdc, 0xa0 }, { a + 0x64, 0x2b }, { 0x800, 2 } };
+	for (u32 i = 0; i < sizeof(t) / sizeof(t[0]); i++) wr(PHY + t[i].r, t[i].v);
+}
+static void phy(void)
+{
+	static const u32 irq[11] = { 0xff, 0xff, 0xfb, 0xff, 0x7f, 0xff, 0xff, 0xef, 0xff, 0xff, 0xff };
+	wr(PHY + 0x814, 0); wr(PHY + 0x818, 0); wr(PHY + 0x81c, 0); wr(PHY + 0x800, 1); usleep(1000); wr(PHY + 0x800, 0);
+	wr(PHY + 0x814, 0x2a); wr(PHY + 0x818, 1); wr(PHY + 0x81c, 2); wr(PHY + 0x800, 1); usleep(1000); wr(PHY + 0x800, 0);
+	trio(0x100, 0x900); trio(0x300, 0xa00); trio(0x500, 0xb00);
+	for (u32 i = 0; i < 11; i++) wr(PHY + 0x82c + 4 * i, irq[i]);
+}
+static int csid(void)
+{
+	printf("  CSID wersja %x\n", rd(CSID));
+	wr(CSID + 0x24, 0); wr(CSID + 0x78, 1); wr(CSID + 0x28, 0xfffffff); wr(CSID + 0x80, 1); wr(CSID + 0x104, 0x80);
+	wr(CSID + 0x10, 0x1e); if (czekaj(CSID + 0x70, 1, 1)) return 1;
+	wr(CSID + 0x78, 1); wr(CSID + 0x80, 1);
+	wr(CSID + 0x10, 1); if (czekaj(CSID + 0x70, 1, 1)) return 1;
+	wr(CSID + 0x78, 1); wr(CSID + 0x80, 1);
+	wr(CSID + 0x100, 0x01102102); wr(CSID + 0x104, 1u << 6 | 1);	/* 3 trios, order 0x210, C-PHY, PHY 1; ECC */
+	wr(CSID + 0x108, 7 | 0x2bu << 4 | 0x2bu << 20); wr(CSID + 0x24, 0xfffffff); wr(CSID + 0x28, 0xfffffff); wr(CSID + 0x80, 1);
+	return 0;
+}
+static void csid_rdi(void)
+{
+	const u32 c = 0x2bu << 16 | 0xfu << 12 | 1u << 2 | 3;	/* VC 0, RAW10, as received */
+	wr(CSID + 0x300, c); wr(CSID + 0x304, 2); wr(CSID + 0x310, 1); wr(CSID + 0x30c, 0); wr(CSID + 0x318, 1); wr(CSID + 0x314, 0);
+	wr(CSID + 0x324, 0); wr(CSID + 0x328, 1); wr(CSID + 0x32c, 0); wr(CSID + 0x330, 1); wr(CSID + 0x308, 0); wr(CSID + 0x300, c | 1u << 31);
+	wr(CSID + 0x370, rd(CSID + 0x370) | 0xc); wr(CSID + 0x48, 0x7fff); wr(CSID + 0x44, 0x7fff); wr(CSID + 0x80, 1); wr(CSID + 0x308, 1);
+}
+static int ife(void)
+{
+	printf("  IFE wersja %x, szyna %x\n", rd(IFE), rd(IFE + 0x2000));
+	wr(IFE + 0x64, ~0u); wr(IFE + 0x68, ~0u); wr(IFE + 0x58, 1); wr(IFE + 0x5c, 1u << 31); wr(IFE + 0x18, 0x3f9f);
+	if (czekaj(IFE + 0x6c, 1u << 31, 1u << 31)) return 1;
+	wr(IFE + 0x64, ~0u); wr(IFE + 0x68, ~0u); wr(IFE + 0x58, 1);
+	wr(IFE + 0x5c, 0); wr(IFE + 0x60, ~0u);		/* status is polled; no line to the interrupt controller is needed */
+	wr(IFE + 0x226c, 0x82); wr(IFE + 0x2080, 0); wr(IFE + 0x200c, 0xfffff); wr(IFE + 0x211c, 0); wr(IFE + 0x2084, 0xffffff);
+	for (u32 i = 0; i < 3; i++) { wr(IFE + 0x2044 + 4 * i, ~0u); wr(IFE + 0x2050 + 4 * i, ~0u); }
+	wr(IFE + 0x2068, 1);
+	wr(IFE + 0x225c, 0xf); wr(IFE + 0x221c, 0xff01); wr(IFE + 0x2220, 0); wr(IFE + 0x2224, 0); wr(IFE + 0x2228, 0xff01);
+	wr(IFE + 0x2248, 0); wr(IFE + 0x224c, 1); wr(IFE + 0x2250, 0); wr(IFE + 0x2254, 1);
+	wr(IFE + 0x2218, 0); wr(IFE + 0x2214, IOVA); wr(IFE + 0x2258, SKOK * 3000); wr(IFE + 0x2208, 0); wr(IFE + 0x4ac, 2);
+	return 0;
+}
+/* 32-bit addresses, 4K granule: L1, L2 and eight L3 pages; only our pieces are reachable for the camera */
+static int pamiec(void)
+{
+	static u64 t[5120]; static unsigned char p[65536]; u32 ile = 8, n = 0;
+	if (!(tablice = alokuj(sizeof(t), 16384))) { printf("  brak pamieci na tablice\n"); return 1; }
+	for (u32 i = 0; i < 5120; i++) t[i] = 0;
+	for (u32 i = 0; i < sizeof(p); i++) p[i] = 0x5a;
+	t[IOVA >> 30] = (tablice + 4096) | 3;
+	for (u32 i = 0; i < 8; i++) t[512 + ((IOVA >> 21) & 511) + i] = (tablice + 4096 * (2 + i)) | 3;
+	for (u32 c = 0; c < CZASTEK;) {
+		u64 pa = c + ile <= CZASTEK ? alokuj((u64)ile * CZASTKA, 0) : 0;
+		if (!pa) { if (ile == 1) { printf("  brak pamieci po %u kawalkach\n", n); return 1; } ile /= 2; continue; }
+		blok[n++] = pa;
+		for (u32 k = 0; k < ile; k++, c++) gdzie[c] = pa + (u64)k * CZASTKA;
+	}
+	for (u32 c = 0; c < CZASTEK; c++) {
+		for (u32 k = 0; k < 64; k++) t[1024 + c * 64 + k] = (gdzie[c] + k * 4096) | 0x643;	/* page, RW, outer shareable, AF, attribute 0 */
+		for (u32 o = 0; o < CZASTKA; o += sizeof(p)) if (pam_pisz(gdzie[c] + o, p, sizeof(p))) return 1;
+	}
+	printf("  bufor w %u kawalkach, najmniejszy %u KB\n", n, ile * 256);
+	return pam_pisz(tablice, t, sizeof(t));
+}
+static int smmu(void)
+{
+	u32 id0 = rd(SMMU + 0x20), id1 = rd(SMMU + 0x24), ns = id0 & 255, nc = id1 & 255, ps = id1 >> 31 ? 0x10000 : 0x1000, np = 1u << ((id1 >> 28 & 7) + 1);
+	u32 zaj[8] = { 0 }; int wolny = -1, cb = -1;
+	for (u32 i = 0; i < ns && i < 128; i++) {
+		u32 m = rd(SMMU + 0x800 + 4 * i), c = rd(SMMU + 0xc00 + 4 * i);
+		if (!(m >> 31)) { if (wolny < 0) wolny = (int)i; continue; }
+		if (!(c >> 16 & 3)) zaj[(c & 255) / 32] |= 1u << (c & 31);
+		if (!(((m & 0x7fff) ^ 0x840) & ~((m >> 16 & 0x7fff) | 0x620) & 0x7fff)) { printf("  smmu: strumien aparatu juz zajety (%x)\n", m); return 1; }
+	}
+	for (u32 c = 0; c < nc && cb < 0; c++) if (!(zaj[c / 32] >> (c & 31) & 1) && !(rd(SMMU + (np + c) * ps) & 1) && !rd(SMMU + ps + 4 * c)) cb = (int)c;
+	if (wolny < 0 || cb < 0 || (np + (u32)cb + 1) * ps > 0x100000) { printf("  smmu: brak miejsca\n"); return 1; }
+	cbp = SMMU + (np + (u32)cb) * ps;
+	wr(cbp, 0); wr(cbp + 0x58, ~0u); wr(cbp + 0x20, (u32)tablice); wr(cbp + 0x24, (u32)(tablice >> 32)); wr(cbp + 0x30, 0x00802020); wr(cbp + 0x10, 0x00038001);
+	wr(cbp + 0x38, 0x44); wr(cbp + 0x3c, 0); wr(SMMU + ps + 0x800 + 4 * (u32)cb, 1); wr(SMMU + ps + 4 * (u32)cb, 0x0001f000);
+	wr(cbp + 0x618, 0); wr(cbp + 0x7f0, 0); if (czekaj(cbp + 0x7f4, 1, 0)) return 1;
+	wr(cbp, 0x27);
+	smr = wolny; wr(SMMU + 0xc00 + 4 * (u32)smr, (u32)cb); wr(SMMU + 0x800 + 4 * (u32)smr, 1u << 31 | 0x620u << 16 | 0x840); wr(SMMU + 0x70, 0);
+	if (czekaj(SMMU + 0x74, 1, 0)) return 1;
+	u32 m = rd(SMMU + 0x800 + 4 * (u32)smr), c = rd(SMMU + 0xc00 + 4 * (u32)smr);
+	printf("  smmu: SMR%d %x, bank %d, S2CR %x, SCTLR %x\n", smr, m, cb, c, rd(cbp));
+	return !(m >> 31) || (c & 0x300ff) != (u32)cb || !(rd(cbp) & 1) || rd(cbp + 0x20) != (u32)tablice;
+}
+static void liczniki(const char *k)
+{
+	printf("  %s: csid irq %x, pakiety %u, ecc %x, crc %u, naglowek %x; rdi %x/%x; ife %x/%x blad %x; szyna %x/%x/%x; smmu %x adres %x\n", k, rd(CSID + 0x20), rd(CSID + 0x160),
+	    rd(CSID + 0x164), rd(CSID + 0x168), rd(CSID + 0x130), rd(CSID + 0x40), rd(CSID + 0x350), rd(IFE + 0x6c), rd(IFE + 0x70), rd(IFE + 0x7c),
+	    rd(IFE + 0x205c), rd(IFE + 0x2060), rd(IFE + 0x2064), smr < 0 ? 0 : rd(cbp + 0x58), smr < 0 ? 0 : rd(cbp + 0x60));
+	fflush(0);
+}
+static int zapisz_plik(const char *plik)
+{
+	static unsigned char b[65536]; u32 zostalo = SKOK * 3000, zmienione = 0; int f = open(plik, 0x601, 0600);	/* write, create, truncate */
+	if (f < 0) return 1;
+	for (int i = 0; i < CZASTEK && zostalo; i++) for (u32 o = 0; o < CZASTKA && zostalo; o += sizeof(b)) {
+		u32 n = zostalo < sizeof(b) ? zostalo : (u32)sizeof(b);
+		if (pam_czytaj(gdzie[i] + o, b, n) || write(f, b, n) != (long)n) { close(f); return 1; }
+		for (u32 k = 0; k < n; k++) zmienione += b[k] != 0x5a;
+		zostalo -= n;
+	}
+	close(f); printf("  zapisane %u B, zmienione %u\n", SKOK * 3000, zmienione);
+	return zmienione < SKOK * 1500;
+}
+static const u32 k_rcg[] = { 0xa064, 0x6028, 0xb034, 0xb010, 0xc170 }, k_br[] = { 0xb058, 0xb028, 0xb054, 0xb04c, 0x6040, 0x6044, 0xc18c };
+static int klatka(const char *plik)
+{
+	int w = 1, p0 = 0, p4 = 0, g = 0, strumien = 0; u32 hf = rd(GCC + 0xb030), sf = rd(GCC + 0xb034);
+	static const unsigned short on[1][2] = { { 0x100, 1 } }, off[1][2] = { { 0x100, 0 } };
+	const unsigned short eksp[2][2] = { { 0x204, (unsigned short)(wzmocnienie >> 8) }, { 0x205, (unsigned short)(wzmocnienie & 255) } };
+	KROK("k1 pamiec\n"); if (pamiec()) goto pam;
+	KROK("k2 zegary\n");
+	galaz(GCC + 0xb030, 1); galaz(GCC + 0xb034, 1);
+	if (rcg_xo(CC + 0xc170)) goto zeg;
+	galaz(CC + 0xc18c, 1);
+	p0 = 1; if (pll(CC, 0x3e, 0x8000, 0x3100, "pll0")) { p0 = 0; goto zeg; }
+	p4 = 1; if (pll(CC + 0x4000, 0x29, 0xaaaa, 0x100, "pll4")) { p4 = 0; goto zeg; }
+	u32 gg = rd(CC + 0xb004); printf("  ife1 bylo %x\n", gg); if (!(gg & 1) || (gg & 2)) goto zeg;
+	g = 1; wr(CC + 0xb004, gg & ~1u); if (czekaj(CC + 0xb004, 1u << 31, 1u << 31)) goto zeg;
+	if (rcg(CC + 0xa064, 3u << 8 | 1) || rcg(CC + 0x6028, 2u << 8 | 3) || rcg(CC + 0xb034, 3u << 8 | 1) || rcg(CC + 0xb010, 6u << 8 | 1) || rcg(CC + 0xc170, 1u << 8 | 5)) goto zeg;
+	if (galaz(CC + 0x6044, 1) || galaz(CC + 0x6040, 1) || galaz(CC + 0xb04c, 1) || galaz(CC + 0xb054, 1) || galaz(CC + 0xb028, 1)) goto zeg;
+	galaz(CC + 0xb058, 1);
+	KROK("k3 odbiornik\n"); phy(); if (csid()) goto zeg;
+	KROK("k4 smmu\n"); if (smmu()) goto zeg;
+	KROK("k5 ife\n"); if (ife()) goto zeg;
+	csid_rdi();
+	KROK("k6 czujnik, %d zapisow\n", tab_n); strumien = 1;
+	if (zapisz((const void *)tab, tab_n) || zapisz(eksp, 2)) goto zeg;
+	usleep(5000); if (zapisz(on, 1)) goto zeg;
+	for (int i = 0; i < 4; i++) { usleep(100000); printf("  klatek czujnika %d\n", czytaj(0x1a, 5, 1)); }
+	liczniki("strumien");
+	KROK("k7 klatka do pamieci\n");
+	for (u32 i = 0; i < 3; i++) wr(IFE + 0x2050 + 4 * i, ~0u);
+	wr(IFE + 0x2068, 1); wr(IFE + 0x2214, IOVA); wr(IFE + 0x2208, 3); wr(IFE + 0x4ac, 2);
+	for (int i = 0; i < 200; i++) { usleep(5000); if (rd(IFE + 0x2060) & 1) { w = 0; break; } if (rd(cbp + 0x58) & ~0x600u) break; }
+	liczniki(w ? "BRAK KLATKI" : "KLATKA GOTOWA");
+zeg:
+	KROK("k8 zatrzymuje\n");
+	if (g && (rd(CC + 0xb004) >> 31) && !(rd(CC + 0xb028) >> 31) && !(rd(CC + 0xb04c) >> 31)) {
+		wr(IFE + 0x2208, 0); wr(IFE + 0x4ac, 2); wr(CSID + 0x308, 2); wr(CSID + 0x300, rd(CSID + 0x300) & ~(1u << 31)); usleep(50000);
+		if (strumien) zapisz(off, 1);
+		usleep(50000);
+		if (smr >= 0) { wr(IFE + 0x64, ~0u); wr(IFE + 0x58, 1); wr(IFE + 0x5c, 1u << 31); wr(IFE + 0x18, 0x3f9f); czekaj(IFE + 0x6c, 1u << 31, 1u << 31); wr(IFE + 0x5c, 0); }
+	}
+	if (smr >= 0) { wr(SMMU + 0x800 + 4 * (u32)smr, 0); wr(SMMU + 0x70, 0); czekaj(SMMU + 0x74, 1, 0); wr(cbp, 0); u32 ps = rd(SMMU + 0x24) >> 31 ? 0x10000 : 0x1000, np = 1u << ((rd(SMMU + 0x24) >> 28 & 7) + 1); wr(SMMU + ps + 4 * ((cbp - SMMU) / ps - np), 0); }
+	for (u32 i = 0; i < 5; i++) if (rcg(CC + k_rcg[i], 0)) w |= 2;
+	for (u32 i = 0; i < 7; i++) wr(CC + k_br[i], rd(CC + k_br[i]) & ~1u);
+	usleep(100);
+	if (g) { wr(CC + 0xb004, rd(CC + 0xb004) | 1); if (czekaj(CC + 0xb004, 1u << 31, 0)) w |= 2; }
+	if (p4) pll_stop(CC + 0x4000);
+	if (p0) pll_stop(CC);
+	wr(GCC + 0xb030, hf); wr(GCC + 0xb034, sf);
+	if (!(w & 1)) { KROK("k9 zapis pliku\n"); w |= zapisz_plik(plik); }
+pam:
+	if (w & 2) { printf("  zegary nie wrocily, pamiec zostaje przydzielona\n"); return w; }
+	for (int i = 0; i < CZASTEK; i++) zwolnij(blok[i]);
+	zwolnij(tablice);
+	return w;
+}
+
+static int id(const char *plik)
 {
 	static const u32 o[3] = { 0, 8, 4 }, v[3] = { 2856, 7, 1 };	/* L17: the DT minimum, HPM, enable last */
 	int wynik = 1, numer = -1, dom = 0;
@@ -131,6 +358,7 @@ static int id(void)
 	for (int i = 0; i < 5 && numer < 0; i++) { numer = czytaj(0x1a, 0x0016, 2); if (numer < 0) usleep(2000); }
 	printf("NUMER CZUJNIKA: %x %s\n", numer, numer == 0x586 ? "= IMX586" : "(oczekiwane 586)");
 	wynik = numer != 0x586;
+	if (!wynik && plik) wynik = klatka(plik);
 koniec:
 	KROK("9 wylaczam\n");
 	wyjscie(P_RESET, 0); usleep(2000);
@@ -155,7 +383,17 @@ int main(int argc, char **argv)
 #endif
 	if (argc == 2 && !strcmp(argv[1], "id")) {
 		for (int i = 1; i < 16; i++) if (i != 9) signal(i, (void *)1);	/* always reach the power-down */
-		return id();
+		return id(0);
+	}
+	if (argc >= 4 && argc <= 6 && !strcmp(argv[1], "klatka")) {
+		int t = open(argv[2], 0); long n = t < 0 ? -1 : read(t, tab, sizeof(tab)); if (t >= 0) close(t);
+		if (argc > 4) wzmocnienie = atoi(argv[4]);
+		if (argc > 5) ustalenie = atoi(argv[5]);
+		if (n < 400 || (n & 3) || n == sizeof(tab) || wzmocnienie < 0 || wzmocnienie > 960 || ustalenie < 1 || ustalenie > 255) { printf("zla tablica albo liczby\n"); return 1; }
+		tab_n = (int)(n / 4);
+		for (int i = 0; i < tab_n; i++) if (tab[i][0] == 0x100) { printf("tablica nie moze wlaczac strumienia\n"); return 1; }
+		for (int i = 1; i < 16; i++) if (i != 9) signal(i, (void *)1);
+		return id(argv[3]);
 	}
 	stan(); return 0;
 }

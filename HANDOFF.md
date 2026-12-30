@@ -5,6 +5,11 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 23:10, main camera, step 2: a real 4000x3000 RAW10 frame under iOS, on the first capture that got its buffer.** `aparat klatka TABLE OUT [gain [settle]]` (`phone/tools/cepheus-aparat.c`), still userland and `/dev/pmem` only.
+  Path: CSIPHY 1 (C-PHY, 3 trios, settle 0x0e) -> CSID 1 RDI0 -> IFE 1 WM0 -> own SMMU bank. Observed: 30 fps by the sensor's frame counter, ECC and CRC errors 0, buffer done, line pitch 5008, picture right with RGGB (converter: averages 2x2, grey-world),
+  phone and interface kept running, everything powered down again. Tested before on a PC fake with a failure injected at each step. The phone had no eight free contiguous 2 MB blocks after hours of use, so the buffer is made of 256 KB..2 MB pieces behind 4 KB pages.
+  The sensor registers come from the phone's own vendor module file (init + 4000x3000 mode, 645 writes; not in git). Not done: focus (the picture is soft), exposure control, continuous streaming, the iOS side.
+
 - **2026-12-30 23:10, main camera, step 1: the IMX586 answers under iOS.** `aparat id` (`phone/tools/cepheus-aparat.c`, userland, `/dev/pmem` only, no new kernel) powers the sensor, reads register 0x0016 = 0x0586 and powers it down;
   one run, right at the first try, pins and GCC clocks read back as before, phone and interface kept running. Observed: titan_top GDSC was off (0x22f001), CCI version 0x10070000. Supplies (device tree): S5A (always on), L17A at 2856 mV + TLMM 59,
   1.8 V switch TLMM 132, reset 30, MCLK1 on 14, CCI 0 master 1 on 19/20. L17A stays voted after the run (its earlier vote cannot be read). Sequence after project-relish `sweet_camhw.c`. Not done: streaming, frames, lens, the iOS side.
