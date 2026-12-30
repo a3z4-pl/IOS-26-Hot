@@ -2453,7 +2453,8 @@ device_request_streams(CMBaseObjectRef o, CFArrayRef streams, CFDictionaryRef op
 			say_once("device: the request's options", CFSTR("RequestStreams"), options);
 		}
 	}
-#if defined(HAKIOS_CAMERA_IPAD9)
+#if defined(HAKIOS_CAMERA_IPAD9) || defined(HAKIOS_CAMERA_CEPHEUS)
+	/* Mi 9: iOS prewarms the camera on its own, with no app open, so the sensor waits for the graph. */
 	/* J181 reserves inactive streams too. It shares one physical capture path, so
 	 * select the sensor only when the graph starts its stream. */
 #else
@@ -2571,6 +2572,7 @@ hakios_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, C
 	}
 	*out = device;
 	say("the device made: %ld stream(s), ports %#x", (long)count, ports);
+	(void)cam_open();	/* tells the service our pid, for the memory limit */
 	for (CFIndex i = 0; i < count; i++) {
 		CFRelease(active[i]);
 	}

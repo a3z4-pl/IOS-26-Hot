@@ -16,7 +16,7 @@ typedef unsigned int u32; typedef unsigned long long u64;
 int open(const char *, int, ...); long pread(int, void *, unsigned long, long); long pwrite(int, const void *, unsigned long, long);
 int ioctl(int, unsigned long, ...); int printf(const char *, ...); int fflush(void *); int usleep(u32); int strcmp(const char *, const char *); int atoi(const char *); int close(int); long read(int, void *, unsigned long); long write(int, const void *, unsigned long);
 void *signal(int, void *); void sync(void); int shm_open(const char *, int, ...); int ftruncate(int, long); void *mmap(void *, unsigned long, int, int, int, long);
-unsigned short umask(unsigned short); u64 mach_absolute_time(void); int mach_timebase_info(u32 *);
+unsigned short umask(unsigned short); int access(const char *, int); u64 mach_absolute_time(void); int mach_timebase_info(u32 *);
 static u64 teraz(void) { return mach_absolute_time(); }
 static u64 na_ns(u64 t) { static u32 b[2]; if (!b[1]) mach_timebase_info(b); return t * b[0] / b[1]; }
 static struct ap_wspolna *wspolna(void)
@@ -34,6 +34,14 @@ static void *trwala(u32 n)
 	if (f < 0) return 0;
 	ftruncate(f, n); void *m = mmap(0, n, 3, 1, f, 0); close(f);
 	return m == (void *)-1 ? 0 : m;
+}
+/* cameracaptured runs as mobile with a daemon's 64 MB and was killed and started again every 15 seconds; only root may raise that */
+int proc_name(int, void *, u32); int memorystatus_control(u32, int, u32, void *, unsigned long);
+static void limit_klienta(int pid)
+{
+	char n[64] = ""; int m[4] = { 768, 0, 768, 0 };		/* MB and flags (not fatal), active and inactive */
+	if (pid < 2 || proc_name(pid, n, sizeof(n)) <= 0 || strcmp(n, "cameracaptured")) return;
+	int w = memorystatus_control(7, pid, 0, m, sizeof(m)); printf("limit pamieci cameracaptured %d: %d\n", pid, w); fflush(0);
 }
 static int fd;
 static int zle_io;
@@ -60,7 +68,7 @@ _Static_assert(sizeof(struct rpmh) == 0x34, "rpmh");
 #include <stdlib.h>
 #include <fcntl.h>
 u64 alokuj(u64, u64); void zwolnij(u64); int pam_pisz(u64, const void *, u32); int pam_czytaj(u64, void *, u32);
-u64 teraz(void); struct ap_wspolna *wspolna(void); void *trwala(u32);
+u64 teraz(void); struct ap_wspolna *wspolna(void); void *trwala(u32); void limit_klienta(int);
 #define na_ns(x) (x)
 extern int zle_io; u32 rd(u32); void wr(u32, u32); int szyna(const char *, u32, const u32 *, const u32 *);
 #define usleep(x) ((void)(x))
@@ -361,8 +369,30 @@ static void na_czas(int tak)
 #endif
 }
 /* frames go round NB buffers: the write master takes a new address at a frame's start and says when a frame is whole */
+/*
+ * /private/var/local/aparat-pasy: moving bars instead of the picture, ten frames to a period, so that a torn preview shows on a screenshot;
+ * aparat-pasy-y: the same the other way, across the screen, so that one row of the panel tells which frame it shows
+ */
+static void wzor(unsigned char *cel, u32 nr, int os)
+{
+	static unsigned char b[2][SKOK]; for (int i = 0; i < 2 && os; i++) for (u32 x = 0; x < SKOK; x++) b[i][x] = x % 5 == 4 ? 0 : i ? 0x70 : 0x18;
+	if (os) { for (u32 y = 0; y < 3000; y++) memcpy(cel + y * SKOK, b[(y + nr * 60) % 600 < 300], SKOK); return; }
+	for (u32 x = 0; x < SKOK; x++) cel[x] = x % 5 == 4 ? 0 : (x + nr * 100) % 1000 < 500 ? 0x70 : 0x18;
+	for (u32 y = 1; y < 3000; y++) memcpy(cel + y * SKOK, cel, SKOK);
+}
+/* A mark in the first, middle and last line of each buffer handed to the camera: a whole frame has written over all three. */
+static u64 znak_pa(int b, int i) { u32 o = (i ? i == 1 ? 1500u : 2999u : 0u) * SKOK + 2048; return gdzie[(u32)b * NAKLATKE + o / CZASTKA] + o % CZASTKA; }
+static void znacz(int b) { unsigned char z[64]; for (int i = 0; i < 64; i++) z[i] = (unsigned char)(0xa5 ^ i * 7); for (int i = 0; i < 3; i++) pam_pisz(znak_pa(b, i), z, 64); }
+static u32 znaki(int b)
+{
+	unsigned char z[64]; u32 w = 0;
+	for (int i = 0; i < 3; i++) { int j = 0; pam_czytaj(znak_pa(b, i), z, 64); while (j < 64 && z[j] == (unsigned char)(0xa5 ^ j * 7)) j++; w |= (u32)(j == 64) << i; }
+	return w;
+}
 static int petla(void)
 {
+	u32 niepelne = 0, z_got = 0;
+	int pasy = !access("/private/var/local/aparat-pasy-y", 0) ? 2 : !access("/private/var/local/aparat-pasy", 0);
 	int czeka = -1, kol[2] = { 0, 0 }, nk = 0, bylo = 0; u32 zgub = 0, ust = W->ust_nr, bledy = 0, ns_linii = 1000000000u / 30 / dl_min; u64 start = teraz(), ostatnia = start, kop = 0, meldunek = start; u64 nr0 = W->nr;
 	W->dl_min = dl_min;
 	u64 poprz = start, najdl = 0, c_exp = 0, c_sen = 0, c_kop = 0; u32 n_exp = 0, n_petli = 0;
@@ -376,18 +406,26 @@ static int petla(void)
 		if (f || zle_io) { printf("  smmu blad %x, adres %x\n", f, rd(cbp + 0x60)); return 1; }
 		bledy |= s1 | b2;
 		int gotowa = -1;
-		if ((b1 & 1) && nk) {
-			gotowa = kol[0]; kol[0] = kol[1]; nk--;
+		/*
+		 * An address is used one frame after the camera acknowledges it (bit 5): kol[0] is the buffer being written, kol[1] the one after.
+		 * So at the end of a frame kol[0] is whole, and it is ours only if kol[1] is there; alone, it is written over by the next frame.
+		 */
+		if (b1 & 1) {
 			u64 d = na_ns(t - ostatnia), chce = (u64)teraz_dl * ns_linii; if (bylo && d > chce * 3 / 4 && d < chce * 5 / 4) ns_linii = (u32)((ns_linii * 15ull + d / teraz_dl) / 16);
 			ostatnia = t;
+			if (nk == 2) {
+				u32 z = znaki(kol[0]);
+				if (z) { niepelne++; z_got = z; } else { gotowa = kol[0]; kol[0] = kol[1]; nk = 1; }
+			}
 		}
 		if ((s0 & 0x20) && czeka >= 0) { if (nk == 2) { kol[0] = kol[1]; nk = 1; zgub++; } kol[nk++] = czeka; czeka = -1; }
 		if (czeka < 0) for (int b = 0; b < NB; b++) if (b != gotowa && !(nk > 0 && b == kol[0]) && !(nk > 1 && b == kol[1])) {
-			wr(IFE + 0x2214, IOVA + (u32)b * ODSTEP); wr(IFE + 0x4ac, 2); czeka = b; break; }
+			znacz(b); wr(IFE + 0x2214, IOVA + (u32)b * ODSTEP); wr(IFE + 0x4ac, 2); czeka = b; break; }
 		if (gotowa >= 0) {
 			u32 s = (W->najnowszy + 1) % AP_SLOTY; struct ap_klatka *k = &W->kl[s]; unsigned char *cel = (unsigned char *)W + AP_DANE + s * AP_SLOT;
 			k->nr = 0; __sync_synchronize();
 			for (u32 o = 0; o < SKOK * 3000; o += CZASTKA) { u32 n = SKOK * 3000 - o < CZASTKA ? SKOK * 3000 - o : CZASTKA; if (pam_czytaj(gdzie[(u32)gotowa * NAKLATKE + o / CZASTKA], cel + o, n)) return 1; }
+			if (pasy) wzor(cel, (u32)W->nr + 1, pasy - 1);
 			k->czas = t; k->linie = teraz_linie; k->wzm = teraz_wzm; k->dlugosc = teraz_dl; k->linia_ns = ns_linii; __sync_synchronize();
 			k->nr = ++W->nr; __sync_synchronize(); W->najnowszy = s; W->stan = 1; bylo++; kop += teraz() - t; if (teraz() - t > c_kop) c_kop = teraz() - t;
 		}
@@ -396,6 +434,7 @@ static int petla(void)
 		{ u64 a = teraz(); drzemka(2000); a = teraz() - a; if (a > c_sen) c_sen = a; }
 	}
 	u64 d = na_ns(teraz() - start) / 1000000;
+	printf("  bufory: niepelne %u (%x)\n", niepelne, z_got);
 	printf("STRUMIEN: %d klatek w %u ms, zgubione %u, bledy %x, linia %u ns, kopia sredni czas %u us, numery od %u\n", bylo, (u32)d, zgub, bledy, ns_linii, bylo ? (u32)(na_ns(kop) / 1000 / (u32)bylo) : 0, (u32)nr0 + 1);
 	return bylo == 0;
 }
@@ -549,7 +588,8 @@ int main(int argc, char **argv)
 		if ((S = trwala(sizeof(*S))) && pamiec()) oddaj();
 		fflush(0);
 		if (argc == 4) { sekundy = (u32)atoi(argv[3]); if (!sekundy || sekundy > 120) sekundy = 5; return id(0); }
-		for (int zle = 0;;) {
+		for (int zle = 0, kl = 0;;) {
+			if (W->klient != kl) limit_klienta(kl = W->klient);
 			u64 t = teraz();
 			if (W->bicie && (W->bicie >= t || na_ns(t - W->bicie) < 1000000000ull)) {
 				u64 nr = W->nr; int w = id(0); W->stan = w ? 2 : 0;

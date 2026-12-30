@@ -15,4 +15,5 @@ struct ap_wspolna {
 	volatile unsigned long long bicie, nr;
 	volatile unsigned ust_nr, ust_linie, ust_wzm, ust_dl;		/* a reader's exposure: values first, then ust_nr + 1 */
 	struct ap_klatka kl[AP_SLOTY];
+	volatile int klient;						/* cameracaptured's pid: the service raises its memory limit */
 };

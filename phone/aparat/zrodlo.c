@@ -13,7 +13,7 @@ int cam_open(void)
 		if (f >= 0) close(f);
 		if (m != (void *)-1 && ((struct ap_wspolna *)m)->magia == AP_MAGIA) W = m;
 	}
-	if (W) { dany = W->nr; W->bicie = mach_absolute_time(); }
+	if (W) { dany = W->nr; W->klient = getpid(); }		/* only cam_read keeps the camera on */
 	pthread_mutex_unlock(&zamek);
 	return W ? 1 : -1;
 }

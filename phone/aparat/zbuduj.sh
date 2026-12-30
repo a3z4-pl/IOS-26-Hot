@@ -1,7 +1,7 @@
 #!/bin/bash
 # Aparat w iOS: libaparat.dylib (usługa cameracaptured) i libaparat-app.dylib (aplikacja Aparat). Bez SDK Apple: deklaracje w inc/apple.h
 set -euo pipefail; cd "$(dirname "$(realpath "$0")")"; O=../out; mkdir -p $O
-F="-target arm64-apple-ios16.0 -mcpu=cortex-a76 -O3 -fno-math-errno -fno-trapping-math -fblocks -fno-stack-protector -fvisibility=hidden -nostdinc -isystem $(clang -print-resource-dir)/include -Iinc -I. -DHAKIOS_IOS27 -Wall -Wno-unused-function -Wno-unused-variable -Wno-incompatible-library-redeclaration -Wno-pointer-sign"
+F="-target arm64-apple-ios16.0 -mcpu=cortex-a76 -O3 -fno-math-errno -fno-trapping-math -fblocks -fno-stack-protector -fvisibility=hidden -nostdinc -isystem $(clang -print-resource-dir)/include -Iinc -I. -DHAKIOS_IOS27 -DHAKIOS_CAMERA_CEPHEUS -Wall -Wno-unused-function -Wno-unused-variable -Wno-incompatible-library-redeclaration -Wno-pointer-sign"
 for f in camera_isp camera_device inject_capture inject_camera_app zrodlo; do clang $F -c -o $O/$f.o $f.c & done; wait
 python3 - $O <<'P'
 import subprocess,sys,glob

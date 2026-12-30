@@ -24,8 +24,9 @@ static void brama(u32 a) {
 	if (a >= IFE && a < IFE + 0x4000 && !(i && wl(CC + 0xb028))) zawis("ife", a);
 }
 static int psuj(void) { return ++licznik == zepsute; }
-static u32 stary, nowy, kl; static u64 zegar = 1; u64 teraz(void) { return zegar += 1500000; }
+static u32 stary, nowy, nowszy, kl; static int opozn = 1;	/* adres działa klatkę po potwierdzeniu (jak na telefonie) albo od razu */ static u64 zegar = 1; u64 teraz(void) { return zegar += 1500000; }
 struct ap_wspolna *wspolna(void) { return calloc(1, AP_ROZMIAR); }
+void limit_klienta(int p) { (void)p; }
 static void *stale; void *trwala(u32 n) { return stale ? stale : (stale = calloc(1, n)); }
 u32 rd(u32 a) {
 	brama(a);
@@ -33,7 +34,7 @@ u32 rd(u32 a) {
 	if (a == CCI + 0x218) return fifo;
 	if (a == SMMU + 0x20) return 0x40; if (a == SMMU + 0x24) return 6u << 28 | 80;	/* strony 4 KB, 128 na część globalną, jak SM8150 */
 	if (a >= SMMU + 0x1000 && a < SMMU + 0x1000 + 4 * 80) return *r(a) ? *r(a) : 0x1f000;	/* wszystkie banki już kiedyś użyte */
-	if (a == IFE + 0x6c && W && *r(IFE + 0x2208) == 3) { stary = nowy; nowy = *r(IFE + 0x2214); return 0x20; }
+	if (a == IFE + 0x6c && W && *r(IFE + 0x2208) == 3) { u32 a_ = *r(IFE + 0x2214); if (!nowszy) nowszy = nowy = a_, stary = 0; else { stary = nowy; if (opozn) { nowy = nowszy; nowszy = a_; } else nowy = nowszy = a_; } return 0x20; }
 	if (a == IFE + 0x2060 && W && *r(IFE + 0x2208) == 3 && (!stary || psuj())) return 0;
 	if (a == IFE + 0x2060 && *r(IFE + 0x2208) == 3) {
 		const u32 IOV = W ? stary : IOVA; kl++;
@@ -71,7 +72,7 @@ u64 alokuj(u64 n, u64 al) { if (psuj() || n > CZASTKA * 2) return 0; for (int i 
 void zwolnij(u64 pa) { if (!pa) return; if (*r(CC + 0xb004) >> 31) zawis("zwolnienie przy zasilonym ife", 0); for (int i = 0; i < 128; i++) if (przydz[i] == pa) { przydz[i] = 0; return; } zawis("zle zwolnienie", 0); }
 int pam_pisz(u64 pa, const void *b, u32 n) { if (!przydz[(pa - BAZA) / BLOK]) zawis("zapis poza", 0); memcpy(mem + pa - BAZA, b, n); return 0; }
 int pam_czytaj(u64 pa, void *b, u32 n) { if (!przydz[(pa - BAZA) / BLOK]) zawis("odczyt poza", 0); memcpy(b, mem + pa - BAZA, n); return 0; }
-int main(int c, char **v) { zepsute = c > 2 ? atoi(v[2]) : 0; mem = calloc(128, BLOK);
+int main(int c, char **v) { zepsute = c > 2 ? atoi(v[2]) : 0; if (c > 3) opozn = atoi(v[3]); mem = calloc(128, BLOK);
 	for (int i = 0; i < PN; i++) *r(pin[i]) = 1; *r(CC + 0xc1bc) = 0x22f001; *r(CC + 0xb004) = 0x22f001; *r(GCC + 0xb008) = 0x80000003; *r(GCC + 0xb044) = *r(GCC + 0xb030) = *r(GCC + 0xb034) = 0x80000000;
 	for (u32 i = 0; i < 7; i++) *r(CC + k_br[i]) = 0x80000000;
 	*r(SMMU + 0x800) = 0x80000000u | 0x1400; *r(SMMU + 0x804) = 0x80000000u | 0x1880; *r(SMMU + 0xc04) = 1;
@@ -79,5 +80,5 @@ int main(int c, char **v) { zepsute = c > 2 ? atoi(v[2]) : 0; mem = calloc(128, 
 	for (int i = 0; i < PN; i++) if (*r(pin[i]) != 1 || *r(pin[i] + 4)) zle |= 1;
 	if ((*r(CC + 0xc1bc) | *r(CC + 0xb004)) >> 31) zle |= 2; if (wl(GCC + 0xb030) || wl(GCC + 0xb034) || *r(GCC + 0xb008) != 0x80000003) zle |= 4;
 	if (*r(CC) >> 31 || *r(CC + 0x4000) >> 31) zle |= 8; if (*r(SMMU + 0x808)) zle |= 16; if (!S || !S->magia) { for (int i = 0; i < 128; i++) if (przydz[i]) zle |= 32; } else { u64 ile = 0; for (int i = 0; i < 128; i++) ile += przydz[i] != 0; if (!przydz[(S->tablice - BAZA) / BLOK] || ile < 2) zle |= 32; for (int i = 0; i < CZASTEK; i++) if (!przydz[(S->gdzie[i] - BAZA) / BLOK]) zle |= 32; }
-	if (W && W->nr) { u32 s = W->najnowszy; unsigned char *d = (unsigned char *)W + AP_DANE + s * AP_SLOT; int ok = W->kl[s].nr == W->nr && d[0] == (W->nr + 1 & 255); for (u32 i = 4; i < SKOK * 3000; i++) if (d[i] != i / 1000 % 80) { ok = 0; break; } printf("wspolna: nr %u, tresc %s\n", (u32)W->nr, ok ? "dobra" : "ZLA"); if (!ok) for (u32 i = 4, z = 0; i < SKOK * 3000 && z < 5; i++) if (d[i] != i / 1000 % 80) { printf("  %u: %u zamiast %u, kl %u kl.nr %u\n", i, d[i], i / 1000 % 80, kl, (u32)W->kl[s].nr); z++; } }
+	if (W && W->nr) { u32 s = W->najnowszy; unsigned char *d = (unsigned char *)W + AP_DANE + s * AP_SLOT; int ok = W->kl[s].nr == W->nr && (kl - d[0] & 255) <= 2; for (u32 i = 4; i < SKOK * 3000; i++) if (d[i] != i / 1000 % 80) { ok = 0; break; } printf("wspolna: nr %u, tresc %s\n", (u32)W->nr, ok ? "dobra" : "ZLA"); if (!ok) for (u32 i = 4, z = 0; i < SKOK * 3000 && z < 5; i++) if (d[i] != i / 1000 % 80) { printf("  %u: %u zamiast %u, kl %u kl.nr %u\n", i, d[i], i / 1000 % 80, kl, (u32)W->kl[s].nr); z++; } }
 	printf("AWARIA %d (miejsc %d): wynik %d, zapisow %d, sprzatanie %x\n", zepsute, licznik, w, slowa, zle); return 0; }
