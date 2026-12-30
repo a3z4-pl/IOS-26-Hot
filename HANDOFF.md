@@ -5,6 +5,13 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 18:35, 750x1624@2 canvas and cpu 7 pinning are live (`mios43m` in `recovery`, booted 18:19).** Observed: zoom when opening an app 40-48 fps (six runs) against 32-42 on `mios42`; app switcher frames over 25 ms 26 -> 18.
+  Both changes came together, so their shares are not separated. The pause before the zoom (about 90-125 ms) and the worst gaps (150-230 ms) did not improve. SpringBoard's main thread on cpu 7 as well: zoom 43, 45 against 40, 40 fps,
+  but more frames over 25 ms in the whole gesture (71, 80 against 52, 65), so it stays off.
+  At this size iOS drew a red status bar "rdar:45025538": SystemStatusUI picks its layout by native width and notch, none fits 750, and the fallback is that bar. `phone/statusbar/pasek.c` returns the iPhone 11 layout (Split828) instead.
+  It has to be injected at SpringBoard's start (`inject.conf`, live through `kern.exec_inject`); from the graphics wrapper it came too late, iOS had cached the choice. `mios43m` itself lacks it: the bar returns after a reboot until
+  `mios44` (built, not booted) is written.
+
 - **2026-12-30 18:10, smoothness: the cpu 7 pinning had been lost since the battery kernel (up to `mios42`).** Observed: `kern.sched_thread_bind_cpu` returned EPERM for backboardd, because the kernel recipe no longer ran
   `tools/set-thread-bind.py`. It is back in `mios43` (built, not booted). Opening an app, measured on `mios42`: a pause of 100-250 ms, all SpringBoard's main thread (full stacks: switcher layout computed twice, the live
   overlay's status bar, one JPEG snapshot decode; page faults are few), then the zoom at 32-42 fps with 21-24 ms of backboardd CPU a frame on two threads (11 + 9 ms) and about 17-20 ms of GPU in 8-10 full-screen passes.
