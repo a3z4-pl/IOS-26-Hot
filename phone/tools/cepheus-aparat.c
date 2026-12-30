@@ -27,6 +27,14 @@ static struct ap_wspolna *wspolna(void)
 	void *m = mmap(0, AP_ROZMIAR, 3, 1, f, 0); close(f);
 	return m == (void *)-1 ? 0 : m;
 }
+void *memcpy(void *, const void *, unsigned long);
+static void *trwala(u32 n)
+{
+	int f = shm_open("/mi9.aparat.pam", 0x202, 0600);	/* root only: it holds physical addresses */
+	if (f < 0) return 0;
+	ftruncate(f, n); void *m = mmap(0, n, 3, 1, f, 0); close(f);
+	return m == (void *)-1 ? 0 : m;
+}
 static int fd;
 static int zle_io;
 static u32 rd(u32 a) { u32 v = 0xffffffff; if (pread(fd, &v, 4, a) != 4) zle_io = 1; return v; }
@@ -52,7 +60,7 @@ _Static_assert(sizeof(struct rpmh) == 0x34, "rpmh");
 #include <stdlib.h>
 #include <fcntl.h>
 u64 alokuj(u64, u64); void zwolnij(u64); int pam_pisz(u64, const void *, u32); int pam_czytaj(u64, void *, u32);
-u64 teraz(void); struct ap_wspolna *wspolna(void);
+u64 teraz(void); struct ap_wspolna *wspolna(void); void *trwala(u32);
 #define na_ns(x) (x)
 extern int zle_io; u32 rd(u32); void wr(u32, u32); int szyna(const char *, u32, const u32 *, const u32 *);
 #define usleep(x) ((void)(x))
@@ -223,15 +231,28 @@ static int ife(void)
 	return 0;
 }
 /* 32-bit addresses, 4K granule: L1, L2 and eight L3 pages to a frame; only our pieces are reachable for the camera */
+/*
+ * The service takes its frame memory once, at boot, and keeps it: /dev/pmem has 64 allocations for everyone, and after an hour's use the
+ * free memory is in pieces too small to make 45 MB out of that many. The kernel keeps them over a restart of the service, and so does this.
+ */
+static struct stala { u32 magia, bank; u64 tablice, gdzie[CZASTEK]; } *S;
+static void oddaj(void)
+{
+	if (!S || !S->magia) { for (int i = 0; i < CZASTEK; i++) zwolnij(blok[i]); zwolnij(tablice); }
+	for (int i = 0; i < CZASTEK; i++) blok[i] = 0;
+	tablice = 0;
+}
 static int pamiec(void)
 {
 	static u64 t[512 * (2 + 8 * NB)]; static unsigned char p[65536]; u32 ile = 8, n = 0, ma = NAKLATKE * (u32)bufory;
-	if (!(tablice = alokuj(sizeof(t), 16384))) { printf("  brak pamieci na tablice\n"); return 1; }
+	int jest = S && S->magia == AP_MAGIA;
+	if (jest) { tablice = S->tablice; memcpy(gdzie, S->gdzie, sizeof(gdzie)); }
+	else if (!(tablice = alokuj(sizeof(t), 16384))) { printf("  brak pamieci na tablice\n"); return 1; }
 	for (u32 i = 0; i < sizeof(t) / 8; i++) t[i] = 0;
 	for (u32 i = 0; i < sizeof(p); i++) p[i] = 0x5a;
 	t[IOVA >> 30] = (tablice + 4096) | 3;
 	for (u32 i = 0; i < 8 * NB; i++) t[512 + ((IOVA >> 21) & 511) + i] = (tablice + 4096 * (2 + i)) | 3;
-	for (u32 c = 0; c < ma;) {
+	for (u32 c = 0; !jest && c < ma;) {
 		u64 pa = c + ile <= ma ? alokuj((u64)ile * CZASTKA, 0) : 0;
 		if (!pa) { if (ile == 1) { printf("  brak pamieci po %u kawalkach\n", n); return 1; } ile /= 2; continue; }
 		blok[n++] = pa;
@@ -239,10 +260,12 @@ static int pamiec(void)
 	}
 	for (u32 c = 0; c < ma; c++) {
 		for (u32 k = 0; k < 64; k++) t[1024 + c / NAKLATKE * 4096 + c % NAKLATKE * 64 + k] = (gdzie[c] + k * 4096) | 0x643;	/* page, RW, outer shareable, AF, attribute 0 */
-		for (u32 o = 0; o < CZASTKA; o += sizeof(p)) if (pam_pisz(gdzie[c] + o, p, sizeof(p))) return 1;
+		for (u32 o = 0; !jest && o < CZASTKA; o += sizeof(p)) if (pam_pisz(gdzie[c] + o, p, sizeof(p))) return 1;
 	}
-	printf("  bufor w %u kawalkach, najmniejszy %u KB\n", n, ile * 256);
-	return pam_pisz(tablice, t, sizeof(t));
+	if (jest) printf("  bufor staly\n"); else printf("  bufor w %u kawalkach, najmniejszy %u KB\n", n, ile * 256);
+	if (pam_pisz(tablice, t, sizeof(t))) return 1;
+	if (S && !jest) { S->tablice = tablice; memcpy(S->gdzie, gdzie, sizeof(gdzie)); __sync_synchronize(); S->magia = AP_MAGIA; }
+	return 0;
 }
 static int smmu(void)
 {
@@ -254,9 +277,17 @@ static int smmu(void)
 		if (!(c >> 16 & 3)) zaj[(c & 255) / 32] |= 1u << (c & 31);
 		if (!(((m & 0x7fff) ^ 0x840) & ~((m >> 16 & 0x7fff) | 0x620) & 0x7fff)) { printf("  smmu: strumien aparatu juz zajety (%x)\n", m); return 1; }
 	}
-	for (u32 c = 0; c < nc && cb < 0; c++) if (!(zaj[c / 32] >> (c & 31) & 1) && !(rd(SMMU + (np + c) * ps) & 1) && !rd(SMMU + ps + 4 * c)) cb = (int)c;
+	/*
+	 * Our bank of last time first, then one never set up, then the last idle one. A bank given back reads 0x1f000, not the 0 written:
+	 * taking only zeros used up one bank a start, and after 40 starts the camera had none left.
+	 */
+	#define WOLNY(c) (!(zaj[(c) / 32] >> ((c) & 31) & 1) && !(rd(SMMU + (np + (c)) * ps) & 1))
+	if (S && S->bank && S->bank <= nc && WOLNY(S->bank - 1)) cb = (int)S->bank - 1;
+	for (u32 c = 0; c < nc && cb < 0; c++) if (WOLNY(c) && !rd(SMMU + ps + 4 * c)) cb = (int)c;
+	for (u32 c = nc; c-- > 0 && cb < 0;) if (WOLNY(c) && rd(SMMU + ps + 4 * c) == 0x1f000) cb = (int)c;
 	if (wolny < 0 || cb < 0 || (np + (u32)cb + 1) * ps > 0x100000) { printf("  smmu: brak miejsca\n"); return 1; }
 	cbp = SMMU + (np + (u32)cb) * ps;
+	if (S) S->bank = (u32)cb + 1;
 	wr(cbp, 0); wr(cbp + 0x58, ~0u); wr(cbp + 0x20, (u32)tablice); wr(cbp + 0x24, (u32)(tablice >> 32)); wr(cbp + 0x30, 0x00802020); wr(cbp + 0x10, 0x00038001);
 	wr(cbp + 0x38, 0x44); wr(cbp + 0x3c, 0); wr(SMMU + ps + 0x800 + 4 * (u32)cb, 1); wr(SMMU + ps + 4 * (u32)cb, 0x0001f000);
 	wr(cbp + 0x618, 0); wr(cbp + 0x7f0, 0); if (czekaj(cbp + 0x7f4, 1, 0)) return 1;
@@ -426,8 +457,7 @@ zeg:
 	if (!(w & 1) && plik) { KROK("k9 zapis pliku\n"); w |= zapisz_plik(plik); }
 pam:
 	if (w & 2) { printf("  zegary nie wrocily, pamiec zostaje przydzielona\n"); return w; }
-	for (int i = 0; i < CZASTEK; i++) { zwolnij(blok[i]); blok[i] = 0; }
-	zwolnij(tablice); tablice = 0; smr = -1;
+	oddaj(); smr = -1;
 	return w;
 }
 
@@ -516,6 +546,8 @@ int main(int argc, char **argv)
 		dl_min = teraz_dl = l; teraz_linie = lk; wzmocnienie = 512; teraz_wzm = 512; (void)g;
 		W->magia = AP_MAGIA; bufory = NB;
 		for (int i = 1; i < 16; i++) if (i != 9) signal(i, (void *)1);
+		if ((S = trwala(sizeof(*S))) && pamiec()) oddaj();
+		fflush(0);
 		if (argc == 4) { sekundy = (u32)atoi(argv[3]); if (!sekundy || sekundy > 120) sekundy = 5; return id(0); }
 		for (int zle = 0;;) {
 			u64 t = teraz();

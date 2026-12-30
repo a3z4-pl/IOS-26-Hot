@@ -5,6 +5,11 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-31 00:30, the Camera icon, and a camera that went black after some 40 starts.** On top of `mios46`, live; all of it is in `recovery-mios47.img` (built, not flashed). Observed:
+  1. Camera.app has the tag `still-camera` and MobileGestalt says there is no camera, so SpringBoard hid the icon. `turnip-wrapper/ikona.h` answers `-[SBApplicationInfo tags]` without it; the icon is on the first page and opens the camera. Off: `/private/var/local/bez-ikony-aparatu`.
+  2. `smmu: brak miejsca`: a context bank given back reads CBAR 0x1f000, not the 0 written, and the search took only zeros, so each start used up a bank (16 to 55, then none). The service now takes its own last bank again.
+  3. `brak pamieci po 61 kawalkach`: `/dev/pmem` holds 64 allocations for everyone. After hours of use 45 MB no longer fits in that many pieces. The service now takes the memory once, at its start, and keeps it (addresses in the root-only shared memory `/mi9.aparat.pam`, so a restart of the service finds it).
+  After that: 3 of 3 openings by the icon with a picture, then 4 full sensor restarts, same bank and buffer, 0 lost frames. 24 frames a second in a dark room (the exposure asks for longer frames). The sensor also runs for a few seconds when iOS prewarms the camera; it is iOS doing so, not a loop of ours. Not yet seen: the memory taken at a real boot.
 - **2026-12-31 00:06, camera step 4: live preview in Camera.app (main camera), 30 frames a second.** Booted `mios46`; the sources are in `phone/aparat` (APSL 2.0, after HakiOS nabu). Observed, in order:
   1. With the service in the boot image the audio session is found, but there is no microphone: the audio source fails with 561145203 and stops the whole session. `audio_source_start` now goes on without sound whatever the error.
   2. The sensor is mounted upside down and the ISP took its slow path. `fast_nv12()` (whole numbers, a line at a time) gives the same picture within 1 of 255: 8 ms a 1504x1128 frame instead of 30.
