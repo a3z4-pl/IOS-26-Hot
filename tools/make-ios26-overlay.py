@@ -692,7 +692,9 @@ def main():
         'KeepAlive': True,
         'Label': 'com.ios26hot.hotstored',
         'ProcessType': 'Interactive',
-        'ProgramArguments': ['/var/local/bin/hotstored'],
+        # launchd gives a daemon 64 MB; signing a big app needs more (jetsam reason 7), see phone/tools/cepheus-limit.c
+        'ProgramArguments': (['/var/local/bin/limit', '1024'] if any('var/local/bin/limit:' in e for e in args.extra) else [])
+                            + ['/var/local/bin/hotstored'],
         'RunAtLoad': True,
         'StandardErrorPath': '/var/local/hotstored.log',
         'StandardOutPath': '/var/local/hotstored.log',

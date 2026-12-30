@@ -5,8 +5,17 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 12:30, HotStore installs big apps; YouTube 21.51.1 starts; video still black (fix in `mios41`, NOT started yet).**
+  1. Installs of a big .ipa stopped without a message: launchd gives `hotstored` 64 MB and jetsam killed it while signing (`crossed memory high watermark (64 MB)`, reason 7). With 1024 MB set live the same
+     file installed. In the image the job runs through `phone/tools/cepheus-limit.c` (`limit 1024 hotstored`; seen: after exec the limit reads -1, none). Leftovers of killed jobs stay in
+     `/private/var/local/{ipa,store-stage}`.
+  2. The catalogue's YouTube is a modified build. Its `zxPluginsInject.dylib` and our `libhot_appfix.dylib` both wrap SecItemCopyMatching and call each other until the stack ends. An empty library in its place
+     fixes the start; the clean fix is in `inject_appfix.m` (not done).
+  3. Video: `mediaplaybackd` aborts in `FigGetAlignmentForIOSurfaceOutputToDisplayService`: AppleCLCD publishes `DisplayPipePlaneBaseAlignment` as a number, iOS expects a dictionary. `tools/set-display-alignment.py`
+     hides the key. That video then plays is a guess until `mios41` has run.
+
 - **2026-12-30 12:20, the flashlight works from Control Center (live on mios40; in `mios41`, NOT started yet).** Observed: the button lights up, the slider's steps arrive (850 -> 108 mA per LED), off
-  turns the module off (registers read back). Whether light is seen: not yet confirmed by a person. Hardware: PM8150L flash-led-v2 (SID 5, 0xd300, type 18/04), two LEDs on channels 0 and 1, 500 mA torch
+  turns the module off (registers read back); the user confirmed it works. Hardware: PM8150L flash-led-v2 (SID 5, 0xd300, type 18/04), two LEDs on channels 0 and 1, 500 mA torch
   limit each in the device tree; here at most 125 mA each. No kernel change (`rmxtorch=0` stays): `phone/tools/cepheus-latarka.c` as a service (`usluga`) reads levels from a fifo and turns off on a fault,
   the PM8150L thermal alarm, a 45 C battery or after 10 minutes. SpringBoard side `latarka.h`: AVFlashlight's methods are replaced, because its `init` returns nil without cameracaptured; the shared
   SBUIFlashlightController may exist before our library loads and then gets the LED added later. Other apps that use AVFlashlight or AVCaptureDevice's torch are not covered.
