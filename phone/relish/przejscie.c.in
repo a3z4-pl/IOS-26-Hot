@@ -58,6 +58,9 @@ static NmbTexture *p_nmb_texture_new_iosurface(NmbBuffer *b, const struct NmbTex
 		uint32_t m = !p->matrix ? 0 : strstr(p->matrix, "2020") ? 2 : strstr(p->matrix, "709") ? 1 : 0;
 		return r_ts(0, b, tx(&o, t), p->offset, p->bytes_per_row, p->pixel_format, p->plane, p->width, p->height, p->chroma_offset, p->chroma_bytes_per_row, m, 0, 0);
 	}
+	/* BGR10_XR (strony Safari): jedna płaszczyzna, kolor przeliczany jak ikony, bez przezroczystości */
+	if (t->format == 554 || t->format == 555)
+		return r_ts(0, b, tx(&o, t), p->offset, p->bytes_per_row, p->pixel_format, p->plane, p->width, p->height, 0, 0, 0, 0, 0);
 	return r_tb(b, tx(&o, t), p->offset, p->bytes_per_row, true);
 }
 static void p_nmb_texture_describe(const NmbTexture *t, struct NmbTextureDescriptor *out) { RTex o; if (!out) return; memcpy(&o, out, sizeof *out); r_td(t, &o); memcpy(out, &o, sizeof *out); }
@@ -83,3 +86,20 @@ static bool p_nmb_compute_pipeline_required_threads(const NmbComputePipeline *p,
 static int p_nmb_selftest(void) { return 0; }
 @DEKL@
 __attribute__((visibility("default"))) void *const relish_tablica[] = { @LISTA@ };
+
+/* nasza nakładka (jasność, limity pamięci, rdzeń, próbnik) wczytywana także przy tym sterowniku */
+extern void *dlopen(const char *, int), *dlsym(void *, const char *); extern void nmb_set_replay_hook(uintptr_t);
+/* 45 s pracy bez awarii: licznik krótkich startów (most/hak.c.in) od zera */
+extern int pthread_create(void **, const void *, void *(*)(void *), void *), pthread_detach(void *), unlink(const char *); extern unsigned sleep(unsigned); extern const char *getprogname(void);
+static void *zdrowy(void *x)
+{
+	sleep(45); char w[200] = "/private/var/local/relish-proby-"; const char *g = getprogname();
+	if (strlen(w) + strlen(g) < sizeof w) { strcat(w, g); unlink(w); }
+	return x;
+}
+__attribute__((constructor)) static void nakladka(void)
+{
+	void *z; if (!pthread_create(&z, 0, zdrowy, 0)) pthread_detach(z);
+	void *h = dlopen("/System/Library/Extensions/HotMetal2.bundle/libvulkan_freedreno.dylib", 2), *f = h ? dlsym(h, "mi9_klatka") : 0;
+	if (f) nmb_set_replay_hook((uintptr_t)f);
+}

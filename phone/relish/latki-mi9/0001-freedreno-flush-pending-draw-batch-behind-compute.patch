@@ -1,0 +1,75 @@
+--- a/src/gallium/drivers/freedreno/freedreno_batch_cache.c
++++ b/src/gallium/drivers/freedreno/freedreno_batch_cache.c
+@@ -145,6 +145,27 @@
+    return last_batch;
+ }
+ 
++/* Mi 9: does the context have a batch with rendering that was not flushed yet?  ctx->last_fence is reset when a batch
++ * gets new work, but flushing one batch (a compute batch, for instance) sets it again while another one, with an
++ * earlier draw pass, is still pending: fd_context_flush() must not take that fence for "nothing left to flush".
++ */
++bool
++fd_bc_has_pending(struct fd_context *ctx)
++{
++   struct fd_batch_cache *cache = &ctx->screen->batch_cache;
++   struct fd_batch *batch;
++   bool pending = false;
++
++   fd_screen_lock(ctx->screen);
++   foreach_batch (batch, cache, cache->batch_mask) {
++      if (check_batch(batch, ctx) && batch->needs_flush && !batch->flushed)
++         pending = true;
++   }
++   fd_screen_unlock(ctx->screen);
++
++   return pending;
++}
++
+ /* This returns the last batch to be flushed.  This is _approximately_ the
+  * last batch to be modified, but it could be a batch that depends on the
+  * last modified batch.
+--- a/src/gallium/drivers/freedreno/freedreno_batch_cache.h
++++ b/src/gallium/drivers/freedreno/freedreno_batch_cache.h
+@@ -50,6 +50,7 @@
+ void fd_bc_init(struct fd_batch_cache *cache);
+ void fd_bc_fini(struct fd_batch_cache *cache);
+ 
++bool fd_bc_has_pending(struct fd_context *ctx) assert_dt;
+ struct fd_batch *fd_bc_last_batch(struct fd_context *ctx) assert_dt;
+ void fd_bc_add_flush_deps(struct fd_context *ctx, struct fd_batch *last_batch) assert_dt;
+ void fd_bc_flush_writer(struct fd_context *ctx, struct fd_resource *rsc) assert_dt;
+--- a/src/gallium/drivers/freedreno/freedreno_context.c
++++ b/src/gallium/drivers/freedreno/freedreno_context.c
+@@ -6,6 +6,7 @@
+  *    Rob Clark <robclark@freedesktop.org>
+  */
+ 
++#include <unistd.h>
+ #include "freedreno_context.h"
+ #include "ir3/ir3_cache.h"
+ #include "util/u_upload_mgr.h"
+@@ -84,6 +85,14 @@
+        !fd_pipe_fence_is_fd(ctx->last_fence))
+       fd_pipe_fence_ref(&ctx->last_fence, NULL);
+ 
++   /* Mi 9: the last pass of a frame was left out of its command buffer (the status bar and the tab bar's labels missing
++    * on the screen) when a compute pass after it was flushed first.  /var/local/relish-nmb-old-last-fence: as before. */
++   static int old_last_fence = -1;
++   if (old_last_fence < 0)
++      old_last_fence = access("/var/local/relish-nmb-old-last-fence", F_OK) == 0;
++   if (!old_last_fence && ctx->last_fence && fd_bc_has_pending(ctx))
++      fd_pipe_fence_ref(&ctx->last_fence, NULL);
++
+    /* if no rendering since last flush, ie. app just decided it needed
+     * a fence, re-use the last one:
+     */
+@@ -108,6 +117,9 @@
+    batch->needs_flush = true;
+ 
+    if (!ctx->screen->reorder) {
++      /* a draw batch may still be pending behind a compute batch (fd_launch_grid() does not flush it): it goes first */
++      if (!old_last_fence)
++         fd_bc_add_flush_deps(ctx, batch);
+       fd_batch_flush(batch);
+    } else {
+       fd_bc_add_flush_deps(ctx, batch);

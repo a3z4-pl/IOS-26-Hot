@@ -3,7 +3,7 @@
 # SDK: tylko do odczytu, nic z niego nie trafia do gita.
 set -e
 cd "$(dirname "$(realpath "$0")")"; D=$PWD; R=$D/relish-gpu; T=$D/mesa; B=$D/bud-mesa; ABI=$(realpath ../cepheus/phone/turnip)
-SDK=${SDK:-${IOS_SDK:?path of an iPhoneOS SDK}}
+SDK=${SDK:?iPhoneOS SDK}
 export PYTHONPATH=$D/py
 G=$T/src/gallium/targets/relish; mkdir -p $T/src/freedreno/drm/darwin/compat $G $T/src/compiler/air wynik
 k() { for f in "${@:2}"; do cmp -s "$f" "$1/$(basename "$f")" || cp "$f" "$1/"; done; }

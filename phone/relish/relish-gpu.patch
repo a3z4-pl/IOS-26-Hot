@@ -1,3 +1,62 @@
+diff --git a/metal/Cargo.lock b/metal/Cargo.lock
+index 0e40dd2..f75a16f 100644
+--- a/metal/Cargo.lock
++++ b/metal/Cargo.lock
+@@ -11,16 +11,6 @@ dependencies = [
+  "generic-array",
+ ]
+ 
+-[[package]]
+-name = "cc"
+-version = "1.14.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
+-dependencies = [
+- "find-msvc-tools",
+- "shlex",
+-]
+-
+ [[package]]
+ name = "cfg-if"
+ version = "1.0.5"
+@@ -56,12 +46,6 @@ dependencies = [
+  "crypto-common",
+ ]
+ 
+-[[package]]
+-name = "find-msvc-tools"
+-version = "0.1.18"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+-
+ [[package]]
+ name = "generic-array"
+ version = "0.14.7"
+@@ -183,24 +167,8 @@ dependencies = [
+  "cfg-if",
+  "cpufeatures",
+  "digest",
+- "sha2-asm",
+ ]
+ 
+-[[package]]
+-name = "sha2-asm"
+-version = "0.6.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
+-dependencies = [
+- "cc",
+-]
+-
+-[[package]]
+-name = "shlex"
+-version = "2.0.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+-
+ [[package]]
+ name = "syn"
+ version = "3.0.10"
 diff --git a/metal/Cargo.toml b/metal/Cargo.toml
 index 8bd272e..1f38288 100644
 --- a/metal/Cargo.toml
@@ -15,7 +74,7 @@ index 8bd272e..1f38288 100644
  [profile.release]
  panic = "unwind"
 diff --git a/metal/src/lib.rs b/metal/src/lib.rs
-index 1e1ef4a..e2bad53 100644
+index 1e1ef4a..0e56c30 100644
 --- a/metal/src/lib.rs
 +++ b/metal/src/lib.rs
 @@ -47,7 +47,7 @@ pub type Result<T> = std::result::Result<T, Error>;
@@ -27,7 +86,7 @@ index 1e1ef4a..e2bad53 100644
  
  /// What the a6xx has beyond the profile (the Vulkan 1.2 floor lists no depth/stencil attachment formats). Until the
  /// Adreno 640 has a profile of its own, the formats this layer maps for depth and stencil are added as freedreno
-@@ -1274,13 +1274,20 @@ pub struct YCbCr {
+@@ -1274,13 +1274,21 @@ pub struct YCbCr {
      pub full_range: bool,
      /// 0 BT.601, 1 BT.709, 2 BT.2020
      pub matrix: u32,
@@ -43,23 +102,25 @@ index 1e1ef4a..e2bad53 100644
 -        YCbCr { buffer, luma, chroma, wide, half, full_range, matrix, done: Cell::new(None) }
 +        YCbCr { buffer, luma, chroma, wide, half, full_range, matrix, xr: None, done: Cell::new(None) }
 +    }
-+    /// The two planes of an RGB10A8_2P_XR10 surface (Core Animation's icons)
++    /// The two planes of an RGB10A8_2P_XR10 surface (Core Animation's icons); alpha rows of 0 bytes: BGR10_XR (554, sRGB
++    /// 555: Safari's pages), the same colour words in one plane, alpha 1
 +    pub fn new_xr(buffer: Buffer, color: (u64, u32), alpha: (u64, u32), srgb: bool) -> YCbCr {
 +        YCbCr { xr: Some(srgb), ..YCbCr::new(buffer, color, alpha, false, (false, false), true, 0) }
      }
      fn fits(&self, w: u32, h: u32) -> bool {
          let bytes = if self.wide { 2u64 } else { 1 };
-@@ -1288,6 +1295,9 @@ impl YCbCr {
+@@ -1288,6 +1296,10 @@ impl YCbCr {
          let plane = |(offset, row): (u64, u32), width: u64, rows: u64| {
              row as u64 >= width && offset.checked_add(row as u64 * (rows - 1) + width).is_some_and(|e| e <= self.buffer.length())
          };
 +        if self.xr.is_some() {
-+            return w > 0 && h > 0 && self.luma.0 % 4 == 0 && plane(self.luma, w as u64 * 4, h as u64) && plane(self.chroma, w as u64, h as u64);
++            return w > 0 && h > 0 && self.luma.0 % 4 == 0 && plane(self.luma, w as u64 * 4, h as u64)
++                && (self.chroma.1 == 0 || plane(self.chroma, w as u64, h as u64));
 +        }
          w > 0 && h > 0 && plane(self.luma, w as u64 * bytes, h as u64) && plane(self.chroma, cw * 2 * bytes, ch)
      }
      fn planes(&self) -> (&[u8], &[u8]) {
-@@ -1296,6 +1306,70 @@ impl YCbCr {
+@@ -1296,6 +1308,72 @@ impl YCbCr {
      }
  }
  
@@ -94,9 +155,11 @@ index 1e1ef4a..e2bad53 100644
 +pub fn xr10_to_rgba16f(color: &[u8], color_row: usize, alpha: &[u8], alpha_row: usize, w: usize, h: usize, srgb: bool) -> Vec<u8> {
 +    let (codes, alphas) = xr10_tables(srgb);
 +    let mut out = vec![0u8; w * h * 8];
++    let opaque = if alpha_row == 0 { vec![255u8; w] } else { Vec::new() };
 +    for (y, line) in out.chunks_exact_mut(w * 8).enumerate() {
++        let alphas_of_row = if alpha_row == 0 { &opaque[..] } else { &alpha[y * alpha_row..][..w] };
 +        let words = color[y * color_row..][..w * 4].chunks_exact(4);
-+        for ((px, c), &a) in line.chunks_exact_mut(8).zip(words).zip(&alpha[y * alpha_row..][..w]) {
++        for ((px, c), &a) in line.chunks_exact_mut(8).zip(words).zip(alphas_of_row) {
 +            let c = u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as usize;
 +            let v = codes[c >> 20 & 1023] as u64 | (codes[c >> 10 & 1023] as u64) << 16 | (codes[c & 1023] as u64) << 32 | (alphas[a as usize] as u64) << 48;
 +            px.copy_from_slice(&v.to_le_bytes());
@@ -130,7 +193,23 @@ index 1e1ef4a..e2bad53 100644
  /// Black's luma, and the factors in 1/65536ths: luma's; red's of Cr; green's of Cb and Cr (taken away); blue's of Cb.
  fn ycbcr_factors(full_range: bool, matrix: u32) -> [i32; 6] {
      let (kr, kb) = match matrix {
-@@ -1536,6 +1610,23 @@ impl Texture {
+@@ -1428,6 +1506,15 @@ struct SamplerInner {
+ pub struct SamplerState(Rc<SamplerInner>);
+ 
+ impl SamplerState {
++    /// Mi 9: the whole description, for the strip log
++    pub(crate) fn descriptor_full(&self) -> String {
++        let d = &self.0.desc;
++        format!("{}{}n{}l{}-{}", d.s_address_mode as u32, d.t_address_mode as u32, d.normalized_coordinates as u32, d.lod_min_clamp, d.lod_max_clamp)
++    }
++    /// Mi 9: address modes and border, for the pass log
++    pub(crate) fn descriptor_dbg(&self) -> (u32, u32, u32) {
++        (self.0.desc.s_address_mode as u32, self.0.desc.t_address_mode as u32, self.0.desc.border_color as u32)
++    }
+     /// The address that names this sampler (a capture's key for its descriptor).
+     pub fn id(&self) -> u64 {
+         Rc::as_ptr(&self.0) as *const u8 as u64
+@@ -1536,6 +1623,26 @@ impl Texture {
      /// The picture of a YCbCr surface brought up to date, before GPU work that samples it (nothing for other textures)
      pub fn ycbcr_refresh(&self) {
          let Some(s) = &self.0.ycbcr else { return };
@@ -138,11 +217,14 @@ index 1e1ef4a..e2bad53 100644
 +            let (w, h) = (self.0.desc.width, self.0.desc.height);
 +            let (c, a) = (s.luma.1 as usize, s.chroma.1 as usize);
 +            for ((at, row), n) in [(s.luma, h), (s.chroma, h)] {
++                if row == 0 {
++                    continue;
++                }
 +                cpu_cache_flush(unsafe { s.buffer.contents().add(at as usize) }, (row as u64 * n as u64).min(s.buffer.length() - at));
 +            }
 +            let (color, alpha) = s.planes();
 +            let (wu, hu) = (w as usize, h as usize);
-+            let sum = rows_sum(color, c, wu * 4, hu).rotate_left(7) ^ rows_sum(alpha, a, wu, hu);
++            let sum = rows_sum(color, c, wu * 4, hu).rotate_left(7) ^ if a == 0 { 0 } else { rows_sum(alpha, a, wu, hu) };
 +            if s.done.get() == Some(sum) {
 +                return;
 +            }
@@ -154,7 +236,7 @@ index 1e1ef4a..e2bad53 100644
          let seed = s.buffer.surface_seed();
          if s.done.get().is_some() && s.done.get() == seed {
              return;
-@@ -3399,3 +3490,39 @@ pub(crate) mod m2v_cache {
+@@ -3399,3 +3506,39 @@ pub(crate) mod m2v_cache {
          Ok(p)
      }
  }
@@ -195,10 +277,38 @@ index 1e1ef4a..e2bad53 100644
 +    }
 +}
 diff --git a/metal/src/nmb.rs b/metal/src/nmb.rs
-index 66293e8..098b825 100644
+index 66293e8..3cc2f73 100644
 --- a/metal/src/nmb.rs
 +++ b/metal/src/nmb.rs
-@@ -1947,7 +1947,7 @@ pub unsafe extern "C" fn nmb_function_type(f: *const NmbFunction) -> u64 {
+@@ -965,6 +965,9 @@ enum Recorded {
+ struct CbShared {
+     state: Mutex<(u64, Option<String>)>,
+     done: Condvar,
++    /// Mi 9: true from the commit until the scheduled handlers have run; the completed ones wait for it
++    sched_due: Mutex<bool>,
++    sched_ran: Condvar,
+ }
+ 
+ type Handler = (unsafe extern "C" fn(*mut c_void), usize);
+@@ -1483,6 +1486,17 @@ fn completer() -> &'static Mutex<std::sync::mpsc::Sender<InFlight>> {
+                         event.set(*value);
+                     }
+                     run_later();
++                    if !job.completed.is_empty() && !runtime_flag("no-sched-order") {
++                        let due = job.shared.sched_due.lock().unwrap_or_else(|e| e.into_inner());
++                        if *due {
++                            static LATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++                            let n = LATE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
++                            let (due, _) = job.shared.sched_ran.wait_timeout_while(due, std::time::Duration::from_secs(2), |d| *d).unwrap_or_else(|e| e.into_inner());
++                            if *due || n.is_power_of_two() {
++                                note(&format!("completed before its scheduled handlers ran: {n}{}", if *due { " (never ran in 2 s)" } else { "" }));
++                            }
++                        }
++                    }
+                     let t_handlers = Instant::now();
+                     let any_handlers = !job.completed.is_empty();
+                     for (f, ctx) in job.completed {
+@@ -1947,7 +1961,7 @@ pub unsafe extern "C" fn nmb_function_type(f: *const NmbFunction) -> u64 {
          Some(FunctionStage::Fragment) => 2,
          Some(FunctionStage::Kernel) => 3,
          Some(FunctionStage::Visible) => 5,
@@ -207,7 +317,361 @@ index 66293e8..098b825 100644
          Some(FunctionStage::Mesh) => 7,
          Some(FunctionStage::Object) => 8,
          _ => 0,
-@@ -6749,6 +6749,16 @@ pub unsafe extern "C" fn nmb_texture_new_on_surface(
+@@ -2459,7 +2473,7 @@ pub unsafe extern "C" fn nmb_command_buffer_new(q: *mut NmbQueue) -> *mut NmbCom
+         Ok(boxed(NmbCommandBuffer {
+             queue: unsafe { obj(q, "queue") }?.queue.clone(),
+             recorded: Vec::new(),
+-            shared: Arc::new(CbShared { state: Mutex::new((0, None)), done: Condvar::new() }),
++            shared: Arc::new(CbShared { sched_due: Mutex::new(false), sched_ran: Condvar::new(), state: Mutex::new((0, None)), done: Condvar::new() }),
+             completed: Vec::new(),
+             scheduled: Vec::new(),
+             committed: false,
+@@ -4353,7 +4367,7 @@ fn replay_into(
+                 if runtime_flag("nan-check") {
+                     nan_snap(&mut cb, ri, &pass, &cmds, false);
+                 }
+-                if runtime_flag("glass-log") {
++                if runtime_flag("glass-snap") {
+                     glass_snap(&mut cb, &pass, &cmds);
+                 }
+                 match cb.render_command_encoder(&pass) {
+@@ -4568,6 +4582,11 @@ pub unsafe extern "C" fn nmb_command_buffer_commit(c: *mut NmbCommandBuffer) ->
+             eager: cb.eager.take(),
+             eager_imp: cb.eager_imp.take(),
+         };
++        let mut pending = pending;
++        if !pending.scheduled.is_empty() && !pending.completed.is_empty() {
++            *cb.shared.sched_due.lock().unwrap_or_else(|e| e.into_inner()) = true;
++            pending.scheduled.push((scheduled_ran, Arc::into_raw(cb.shared.clone()) as usize));
++        }
+         let waits = std::mem::take(&mut cb.waits);
+         // 340: on the replay thread, behind this process's earlier encoders and commits (the order is kept)
+         if replay_thread_on() {
+@@ -4613,6 +4632,16 @@ pub unsafe extern "C" fn nmb_command_buffer_commit(c: *mut NmbCommandBuffer) ->
+     })
+ }
+ 
++/// The last scheduled handler of every command buffer that has completed ones too: Metal delivers scheduled before
++/// completed, but here two threads run them, and a quick GPU let the completed ones win. The bridge then left its dispatch
++/// group twice (backboardd: "Unbalanced call to dispatch_group_leave()" 1 s after its start, 2026-12-30), and the command
++/// buffer the scheduled handler was given could be freed already.
++unsafe extern "C" fn scheduled_ran(shared: *mut c_void) {
++    let shared = unsafe { Arc::from_raw(shared as *const CbShared) };
++    *shared.sched_due.lock().unwrap_or_else(|e| e.into_inner()) = false;
++    shared.sched_ran.notify_all();
++}
++
+ /// A committed command buffer's work, replayed once nothing holds it back.
+ struct Pending {
+     queue: CommandQueue,
+@@ -5182,6 +5211,9 @@ fn glass_log(recorded: &[Recorded]) {
+                     if let ComputeCmd::Bind(Bind::Texture(_, t, _)) = c {
+                         if t.descriptor().usage & 2 != 0 {
+                             wrote.insert(t.memory_id(), (now, "compute".into()));
++                            if t.descriptor().width >= 700 {
++                                note(&format!("pass-log: compute may write mem {:x}", t.memory_id() & 0xffffffff));
++                            }
+                         }
+                     }
+                 }
+@@ -5192,6 +5224,10 @@ fn glass_log(recorded: &[Recorded]) {
+                     match c {
+                         BlitCmd::CopyTexture(_, _, _, _, _, t, ..) | BlitCmd::Mipmaps(t) => {
+                             wrote.insert(t.memory_id(), (now, "blit".into()));
++                            if t.descriptor().width >= 700 {
++                                let from = if let BlitCmd::CopyTexture(f, _, _, o, z, ..) = c { format!("{:x} {}x{}f{} at {o:?} size {z:?} surface {}", f.memory_id() & 0xffffffff, f.descriptor().width, f.descriptor().height, f.descriptor().pixel_format, f.backing().is_some()) } else { "mipmaps".into() };
++                                note(&format!("pass-log: blit to mem {:x} from {from}", t.memory_id() & 0xffffffff));
++                            }
+                         }
+                         _ => {}
+                     }
+@@ -5207,6 +5243,91 @@ fn glass_log(recorded: &[Recorded]) {
+         }
+         let Some(c) = pass.colors.iter().flatten().next() else { continue };
+         let d = c.texture.descriptor();
++        // Mi 9: every pass at least 700 wide, or one that has a glass or distance-field draw: load, and each draw's names, scissor, textures
++        {
++            let mut vbuf: Vec<(u32, &Buffer, u64)> = Vec::new();
++            let mut line = String::new();
++            let (mut name, mut sc, mut tex) = (String::new(), [0u32, 0, d.width, d.height], Vec::<(u32, usize, String)>::new());
++            for c in cmds {
++                match c {
++                    RenderCmd::Pipeline(p) => name = render_name(p.id()).unwrap_or_default(),
++                    RenderCmd::Scissor(s) => sc = *s,
++                    RenderCmd::Bind(Bind::Texture(st, t, i)) => {
++                        tex.retain(|e| e.0 != (*st as u32) * 100 + *i as u32);
++                        let q = t.descriptor();
++                        tex.push(((*st as u32) * 100 + *i as u32, t.memory_id(), format!("{}{:x}:{}x{}f{}", if t.backing().is_some() { "S" } else { "" }, t.memory_id() & 0xffffffff, q.width, q.height, q.pixel_format)));
++                    }
++                    RenderCmd::Bind(Bind::Buffer(st, b, off, i)) => {
++                        vbuf.retain(|e: &(u32, &Buffer, u64)| e.0 != *st as u32 * 100 + *i as u32);
++                        vbuf.push((*st as u32 * 100 + *i as u32, b, *off));
++                    }
++                    RenderCmd::Bind(Bind::Sampler(st, q, i)) => {
++                        let k = 1000 + (*st as u32) * 100 + *i as u32;
++                        tex.retain(|e| e.0 != k);
++                        tex.push((k, 0, format!("{:?}", q.descriptor_dbg())));
++                    }
++                    RenderCmd::Draw(..) | RenderCmd::DrawIndexed(..) => {
++                        if d.width >= 700 && line.len() < 9000 {
++                            // Mi 9: tex-log: the small textures of a full-screen pass read back (bytes not zero, of how many), and the first vertex
++                            if runtime_flag("tex-log") {
++                                for cc in cmds.iter() {
++                                    let RenderCmd::Bind(Bind::Texture(_, t, _)) = cc else { continue };
++                                    if tex.iter().all(|e| e.1 != t.memory_id()) { continue; }
++                                    let q = t.descriptor();
++                                    if q.width > 400 || t.backing().is_some() || !matches!(q.pixel_format, 1 | 80) { continue; }
++                                    let row = q.width * t.bytes_per_pixel();
++                                    let mut data = vec![0u8; (row * q.height) as usize];
++                                    let ok = t.get_bytes(&mut data, row, row * q.height, Region::new_2d(0, 0, q.width, q.height), 0, 0).is_ok();
++                                    line += &format!(" <{:x} {ok} {}/{}>", t.memory_id() & 0xffffffff, data.iter().filter(|b| **b != 0).count(), data.len());
++                                }
++                                if let RenderCmd::DrawIndexed(_, _, _, ib, off, _, bv, _) = c {
++                                    let i0 = if ib.contents().is_null() { 0 } else { unsafe { (ib.contents().add(*off as usize) as *const u16).read_unaligned() as i64 } };
++                                    if let Some(e) = vbuf.iter().find(|e| e.0 == 1) {
++                                        if !e.1.contents().is_null() {
++                                            let p = unsafe { e.1.contents().add((e.2 as i64 + (i0 + *bv as i64) * 48) as usize) };
++                                            line += " v:";
++                                            for k in 0..4 { line += &format!(" {:.0}", unsafe { (p as *const f32).add(k).read_unaligned() }); }
++                                            for k in 4..12 { line += &format!(" {:08x}", unsafe { (p as *const u32).add(k).read_unaligned() }); }
++                                        }
++                                    }
++                                }
++                            }
++                            if name.contains("no_bleed") {
++                                let mut say = |tag: String, p: *mut u8, n: usize| {
++                                    line += &format!(" ; {tag}:");
++                                    for k in 0..n {
++                                        line += &format!(" {:.4}", unsafe { (p as *const f32).add(k).read_unaligned() });
++                                    }
++                                };
++                                if let RenderCmd::DrawIndexed(_, count, it, ib, off, inst, bv, _) = c {
++                                    let p = ib.contents();
++                                    let mut ix = Vec::new();
++                                    if !p.is_null() {
++                                        for k in 0..(*count as usize).min(12) {
++                                            ix.push(unsafe { (p.add(*off as usize) as *const u16).add(k).read_unaligned() });
++                                        }
++                                    }
++                                    say(format!("idx {count} {it:?} inst {inst} bv {bv} {ix:?}"), p as *mut u8, 0);
++                                }
++                                for e in &vbuf {
++                                    let p = e.1.contents();
++                                    if !p.is_null() {
++                                        let n = ((e.1.length() - e.2) / 4).min(64) as usize;
++                                        say(format!("b{}", e.0), unsafe { p.add(e.2 as usize) } as *mut u8, n);
++                                    }
++                                }
++                            }
++                            line += &format!(" | {} {:?} [{}]", name, sc, tex.iter().map(|t| format!("{}={}", t.0, t.2)).collect::<Vec<_>>().join(" "));
++                        }
++                    }
++                    _ => {}
++                }
++            }
++            let draws = cmds.iter().filter(|c| matches!(c, RenderCmd::Draw(..) | RenderCmd::DrawIndexed(..))).count();
++            if !line.is_empty() || d.width >= 700 {
++                note(&format!("pass-log: mem {:x} surface {} colors {} {}x{}f{} {:?} {draws} draws{line}", c.texture.memory_id() & 0xffffffff, c.texture.backing().is_some(), pass.colors.iter().flatten().count(), d.width, d.height, d.pixel_format, c.load_action));
++            }
++        }
+         if d.width.min(d.height) < 800 || d.width.max(d.height) < 1700 {
+             continue;
+         }
+@@ -5366,12 +5487,21 @@ fn glass_snap(cb: &mut CommandBuffer, pass: &RenderPassDescriptor, cmds: &[Rende
+     }
+     // the first fill's textures and scissor
+     let (mut t3, mut t4, mut rect, mut hit) = (None, None, [0u32; 4], false);
++    let mut kept = false;
+     let mut on = false;
+     for c in cmds {
+         match c {
+-            RenderCmd::Bind(Bind::Texture(s, t, 3)) if *s != 1 => t3 = Some(t),
++            // Mi 9: the first full-screen picture bound at 3 (the cached background) instead of the blurred one
++            RenderCmd::Bind(Bind::Texture(s, t, 3)) if *s != 1 => {
++                if t.descriptor().width == 750 && t.descriptor().height == 1624 && !kept {
++                    kept = true;
++                    t3 = Some(t);
++                } else if !kept {
++                    t3 = Some(t);
++                }
++            }
+             RenderCmd::Bind(Bind::Texture(s, t, 4)) if *s != 1 => t4 = Some(t),
+-            RenderCmd::Pipeline(p) => on = render_name(p.id()).unwrap_or_default().contains("/ glass_background_cr"),
++            RenderCmd::Pipeline(p) => on = render_name(p.id()).unwrap_or_default().contains("/ glass_background_no_bleed"),
+             RenderCmd::Scissor(s) => rect = *s,
+             RenderCmd::Draw(..) | RenderCmd::DrawIndexed(..) if on => {
+                 hit = true;
+@@ -5383,9 +5513,10 @@ fn glass_snap(cb: &mut CommandBuffer, pass: &RenderPassDescriptor, cmds: &[Rende
+     let kind = match rect {
+         [86, 515, 1148, _] => 0,
+         [44, 2458, 1232, _] => 1,
++        [_, y, w, h] if y > 1200 && w > 600 && h > 200 => 1, // Mi 9: the dock
+         _ => return,
+     };
+-    let (true, Some(t3), Some(t4)) = (hit, t3, t4) else { return };
++    let (true, Some(t3), Some(t4)) = (hit && kept, t3, t4) else { return };
+     let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+     if taken[kind].0 >= 6 || taken[kind].1.is_some_and(|t| t.elapsed().as_secs() < 4) {
+         return;
+@@ -5396,6 +5527,9 @@ fn glass_snap(cb: &mut CommandBuffer, pass: &RenderPassDescriptor, cmds: &[Rende
+     let mut enc = cb.blit_command_encoder();
+     let mut copies = Vec::new();
+     for (i, t) in [(3, t3), (4, t4)] {
++        if runtime_flag(if i == 3 { "snap-bez3" } else { "snap-bez4" }) {
++            continue;
++        }
+         let Ok(copy) = t.new_like() else { continue };
+         for level in 0..t.descriptor().mipmap_level_count.max(1) {
+             enc.copy_from_texture(t, 0, level, [0, 0, 0], t.level_size(level), &copy, 0, level, [0, 0, 0]);
+@@ -5450,10 +5584,111 @@ fn glass_snap_write(recorded: &[Recorded]) {
+     }
+ }
+ 
++/// Mi 9 (/var/local/relish-nmb-pas-log): is the leftover strip over the dock in this finished frame? Rows 1250..1366 of the
++/// surface, x 45..280: the largest step between two rows over their mean.
++fn strip_seen(recorded: &[Recorded]) {
++    if !runtime_flag("pas-log") {
++        return;
++    }
++    // the clock and the tab bar's labels in the finished frame: dark pixels in their places (0 0: the last pass is not there)
++    if let Some((k, pass, cmds)) = recorded.iter().enumerate().rev().find_map(|(k, r)| match r {
++        Recorded::Render(p, c) if p.colors.iter().flatten().next().is_some_and(|c| c.texture.descriptor().width == 750 && c.texture.backing().is_some()) => Some((k, p, c)),
++        _ => None,
++    }) {
++        let t = &pass.colors.iter().flatten().next().unwrap().texture;
++        let dark = |x0: usize, x1: usize, y0: u32, y1: u32| -> i32 {
++            let Some(b) = t.backing() else { return -1 };
++            let mut n = 0;
++            for y in y0..y1 {
++                let Some((start, _)) = t.rows_in_backing(y, y + 1) else { return -1 };
++                for x in x0..x1 {
++                    let g = unsafe { b.contents().add(start as usize + x * 4 + 1).read_volatile() };
++                    n += (g < 90) as i32;
++                }
++            }
++            n
++        };
++        let draws = cmds.iter().filter(|c| matches!(c, RenderCmd::Draw(..) | RenderCmd::DrawIndexed(..))).count();
++        let after: Vec<String> = recorded[k + 1..].iter().map(|r| match r {
++            Recorded::Compute(c) => {
++                let mut v = String::from("compute");
++                for c in c { if let ComputeCmd::Bind(Bind::Texture(_, t, i)) = c { let q = t.descriptor(); v += &format!(" t{i}={:x}{}:{}x{}f{}u{:x}", t.memory_id() & 0xffffffff, if t.backing().is_some() { "S" } else { "" }, q.width, q.height, q.pixel_format, q.usage); } }
++                v
++            }
++            Recorded::Blit(c) => {
++                let mut v = String::from("blit");
++                for c in c { v += match c { BlitCmd::CopyTexture(a, _, _, o, e, b, ..) => format!(" tex {:x}{} {o:?}+{e:?} -> {:x}{}", a.memory_id() & 0xffffffff, if a.backing().is_some() { "S" } else { "" }, b.memory_id() & 0xffffffff, if b.backing().is_some() { "S" } else { "" }), BlitCmd::CopyBuffer(..) => " buf".into(), BlitCmd::Mipmaps(_) => " mip".into(), _ => " inne".into() }.as_str(); }
++                v
++            }
++            Recorded::Render(p, c) => {
++                let mut v = String::from("render");
++                if let Some(c) = p.colors.iter().flatten().next() { let q = c.texture.descriptor(); v += &format!(" -> {:x}:{}x{}f{} {:?}", c.texture.memory_id() & 0xffffffff, q.width, q.height, q.pixel_format, c.load_action); }
++                for c in c { match c { RenderCmd::Pipeline(p) => v += &format!(" {}", render_name(p.id()).unwrap_or_default()), RenderCmd::Bind(Bind::Texture(_, t, i)) => v += &format!(" t{i}={:x}{}", t.memory_id() & 0xffffffff, if t.backing().is_some() { "S" } else { "" }), _ => {} } }
++                v
++            }
++        }).collect();
++        note(&format!("po zegarze: {}", after.join(" || ")));
++        note(&format!("zegar: {} napisy {} surface {:x} pass {k}/{} draws {draws}", dark(55, 139, 33, 64), dark(264, 361, 1472, 1562), t.memory_id() & 0xffffffff, recorded.len()));
++    }
++    let passes = recorded.len();
++    for (k, r) in recorded.iter().enumerate() {
++        let Recorded::Render(pass, cmds) = r else { continue };
++        let Some(c) = pass.colors.iter().flatten().next() else { continue };
++        let t = &c.texture;
++        let d = t.descriptor();
++        let Some(b) = t.backing().filter(|b| d.width == 750 && d.height == 1624 && !b.contents().is_null() && t.bytes_per_pixel() == 4) else { continue };
++        let fills = glass_fills(cmds);
++        let Some(f) = fills.iter().find(|f| f.rect[1] == 1261) else { continue };
++        let mut binds: Vec<(u32, String)> = Vec::new();
++        let (mut sc, mut on) = ([0u32; 4], false);
++        for c in cmds {
++            match c {
++                RenderCmd::Bind(Bind::Texture(st, t, i)) => {
++                    let k = *st as u32 * 100 + *i as u32;
++                    let d = t.descriptor();
++                    binds.retain(|e| e.0 != k);
++                    binds.push((k, format!("{:x}/{:x}:{}x{}m{}u{:x}", t.id() & 0xffffffff, t.memory_id() & 0xffffffff, d.width, d.height, d.mipmap_level_count, d.usage)));
++                }
++                RenderCmd::Bind(Bind::Sampler(st, q, i)) => {
++                    let k = 1000 + *st as u32 * 100 + *i as u32;
++                    binds.retain(|e| e.0 != k);
++                    binds.push((k, format!("{:x}:{}", q.id() & 0xffffffff, q.descriptor_full())));
++                }
++                RenderCmd::Scissor(s) => sc = *s,
++                RenderCmd::Pipeline(p) => on = render_name(p.id()).unwrap_or_default().contains("glass_background"),
++                RenderCmd::Draw(..) | RenderCmd::DrawIndexed(..) if on && sc[1] == 1261 => break,
++                _ => {}
++            }
++        }
++        binds.sort();
++        let glass = format!("{} | BUFY {} | {} | {}", f.pipe, f.binds, binds.iter().map(|b| format!("{}={}", b.0, b.1)).collect::<Vec<_>>().join(" "), f.params.chunks(4).map(|c| format!("{:.4}", f32::from_le_bytes(c.try_into().unwrap_or_default()))).collect::<Vec<_>>().join(" "));
++        let (mut last, mut step, mut sum, mut at) = (None::<f32>, 0f32, 0f32, 0u32);
++        for y in 1250..1366u32 {
++            let Some((start, _)) = t.rows_in_backing(y, y + 1) else { return };
++            let p = unsafe { b.contents().add(start as usize) };
++            let mut v = 0u32;
++            for x in (45..280usize).step_by(3) {
++                v += unsafe { p.add(x * 4 + 1).read_volatile() as u32 + p.add(x * 4).read_volatile() as u32 };
++            }
++            let v = v as f32 / 79.0;
++            if let Some(l) = last {
++                if (v - l).abs() > step {
++                    step = (v - l).abs();
++                    at = y;
++                }
++            }
++            last = Some(v);
++            sum += v;
++        }
++        note(&format!("pas: {} step {:.2} at {at} surface {:x} pass {k}/{passes} cmds {} glass {glass}", if step / (sum / 116.0).max(8.0) > 0.08 { "JEST" } else { "brak" }, step / (sum / 116.0).max(8.0), t.memory_id() & 0xffffffff, cmds.len()));
++    }
++}
++
+ /// 400: a finished command buffer that drew frosted fills into a surface: for each its uniforms (`CHANGED`: not what they were when
+ /// the draw was made, so the GPU may have read others) and what the surface shows there now: the mean colour of 16x16 points
+ /// and how much they differ from their neighbours (frosted: little).
+ fn glass_after(recorded: &[Recorded]) {
++    strip_seen(recorded);
+     if !runtime_flag("glass-log") {
+         return;
+     }
+@@ -5839,6 +6074,14 @@ fn replay_send(job: ReplayJob) {
+     }
+ }
+ 
++/// Mi 9: a function of our overlay called on the replay thread for each batch of jobs (it binds the thread to the fastest core)
++static REPLAY_HOOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
++#[no_mangle]
++pub extern "C" fn nmb_set_replay_hook(f: usize) {
++    REPLAY_HOOK.store(f, std::sync::atomic::Ordering::Relaxed);
++}
++
+ fn replayer() -> &'static Mutex<std::sync::mpsc::Sender<Locked<ReplayJob>>> {
+     static TX: OnceLock<Mutex<std::sync::mpsc::Sender<Locked<ReplayJob>>>> = OnceLock::new();
+     TX.get_or_init(|| {
+@@ -5882,6 +6125,10 @@ fn replayer() -> &'static Mutex<std::sync::mpsc::Sender<Locked<ReplayJob>>> {
+                 };
+                 let mut adopted = false;
+                 while let Some(first) = next_job() {
++                    let hook = REPLAY_HOOK.load(std::sync::atomic::Ordering::Relaxed);
++                    if hook != 0 {
++                        unsafe { std::mem::transmute::<usize, extern "C" fn()>(hook)() };
++                    }
+                     adopt_client_sched(&mut adopted);
+                     let mut scheduled: Vec<Handler> = Vec::new();
+                     let g = big();
+@@ -5905,6 +6152,9 @@ fn replayer() -> &'static Mutex<std::sync::mpsc::Sender<Locked<ReplayJob>>> {
+                     }
+                     drop(HELD.with(|h| h.borrow_mut().take()));
+                     run_later();
++                    if !scheduled.is_empty() && runtime_flag("late-scheduled") {
++                        std::thread::sleep(std::time::Duration::from_millis(20)); // Mi 9: a test of sched_due
++                    }
+                     for (f, ctx) in scheduled {
+                         unsafe { f(ctx as *mut c_void) };
+                     }
+@@ -6749,6 +6999,31 @@ pub unsafe extern "C" fn nmb_texture_new_on_surface(
          let raw_desc = unsafe { obj(desc, "descriptor") }?;
          let mut desc = texture_desc(raw_desc)?;
          let buf = &unsafe { obj(b, "buffer") }?.buf;
@@ -219,6 +683,21 @@ index 66293e8..098b825 100644
 +            let srgb = desc.pixel_format == 551;
 +            desc.pixel_format = 115;
 +            let source = crate::YCbCr::new_xr(buf.clone(), (offset, bytes_per_row as u32), (chroma_offset, chroma_bytes_per_row as u32), srgb);
++            return Ok(boxed(NmbTexture { tex: swizzled(Texture::new_ycbcr(&desc, source)?, raw_desc) }));
++        }
++        // MTLPixelFormatBGR10_XR (554) and its sRGB twin: one plane of the same words, alpha 1 (Safari's pages)
++        if let 554 | 555 = desc.pixel_format {
++            // (usage 4, render target, is asked for along with sampling; drawing into it would stay in the converted copy)
++            if plane != 0 || desc.usage & !5 != 0 {
++                return Err(format!("a BGR10_XR texture (format {}, plane {plane}, usage {}) is not supported yet", desc.pixel_format, desc.usage).into());
++            }
++            let srgb = desc.pixel_format == 555;
++            if desc.usage & 4 != 0 {
++                dlog!("BGR10_XR surface {}x{} usage {}: only sampled here", desc.width, desc.height, desc.usage);
++                desc.usage &= !4;
++            }
++            desc.pixel_format = 115;
++            let source = crate::YCbCr::new_xr(buf.clone(), (offset, bytes_per_row as u32), (0, 0), srgb);
 +            return Ok(boxed(NmbTexture { tex: swizzled(Texture::new_ycbcr(&desc, source)?, raw_desc) }));
 +        }
          // MTLPixelFormatYCBCR8_420_2P (500), 422 (502), 444 (503), 10-bit 505-507; the same as sRGB at 520

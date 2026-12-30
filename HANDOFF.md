@@ -5,6 +5,16 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 22:35, Relish (native Metal driver, no Vulkan) is the default for backboardd on the phone (live; bridge and wrapper in `mios45`, built, not booted).** File `/private/var/local/relish-backboardd`
+  selects it; delete it and restart backboardd for the old driver. Guard: every start appends a byte to `relish-proby-backboardd`, at 3 the old driver is used, 45 s of work deletes the file (seen both ways).
+  Observed, app opening zoom, alternating runs: Relish 46-53 fps, frames over 20 ms 10-16 %; old driver 30-44 fps, 35-76 %. Mixed use, 6 rounds (5 apps, Control Center, switcher): no crash, GPU pool peak constant at 580 MB.
+  Fixed on the way (`phone/relish/latki-mi9`, `relish-gpu.patch`, `przejscie.c.in`, `phone/turnip-wrapper/nakladka.c`):
+  (1) the last pass of a frame (status bar, tab bar labels) was missing in Photos: the A640 context runs with `reorder` off, `fd_launch_grid()` leaves the draw batch pending, and `fd_context_flush()` then flushed only
+  the compute batch. It now flushes pending batches first (7 of 7 right, 0 of 5 with `relish-nmb-old-last-fence`). (2) Safari's pages were blank: format 554 BGR10_XR was refused; converted on the CPU like the icons' 550.
+  Scrolling a page costs backboardd about a third more CPU than the old driver (3.3 against 2.5 s in one run). (3) Photos black: the single-layer fix was only started on the Vulkan path.
+  (4) Texture prefetch off on A640 (wrong picture). Checked by eye: home, Settings, Photos, Maps, Safari, video, lock screen, switcher. Not checked: hours of use, apps drawing with Metal themselves (they stay on the old
+  driver). A reboot into `mios43m` puts back the old wrapper, and Photos would be black on Relish: boot `mios45`, or delete `relish-backboardd` first. The Relish libraries are only on the phone, in no image.
+
 - **2026-12-30 19:25, shorter pause before an app opens (live; in `mios44`, built, not booted).** Observed: SpringBoard's transition request took 98-109 ms, now 61-70 ms (8 openings each way, alternating, same boot, no UI restart between).
   `phone/turnip-wrapper/przerwa.h`: (1) SpringBoard's main thread is bound to cpu 7 only while the transition runs, then released (102 -> 83 ms); permanent binding got in backboardd's way. (2) The opening app's status bar
   is built 150 ms later, when the zoom is already running in backboardd (83 -> 65 ms). Off switches, read live: `/private/var/local/bez-rdzenia`, `/private/var/local/bez-paska`; `przerwa-log` logs each transition.

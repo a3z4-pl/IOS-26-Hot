@@ -175,6 +175,8 @@ static void rdzen(void)
 	int r = 7, e = sysctlbyname("kern.sched_thread_bind_cpu", 0, 0, &r, sizeof(r)); char b[80];
 	snprintf(b, sizeof(b), "rdzen 7: %d, errno %d", e, e ? *__error() : 0); dziennik(b);
 }
+/* wołane przez sterownik Relish (relish/przejscie.c.in) z jego wątku odtwarzającego: tam przez nakładkę nie idzie żadna kopia Vulkana */
+__attribute__((visibility("default"))) void mi9_klatka(void) { zaj_start(); wa_start(); for (int k = 0; k < (CZEKANIE ? 64 : 1); k++) profil(); rdzen(); }
 #include "rdzen-sb.h"
 #include "przerwa.h"
 /* 1 = obraz ma już dokładnie tę zawartość */

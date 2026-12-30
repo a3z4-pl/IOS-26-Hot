@@ -1,0 +1,13 @@
+--- a/src/freedreno/ir3/ir3_context.c
++++ b/src/freedreno/ir3/ir3_context.c
+@@ -199,6 +199,10 @@
+       } else {
+          ctx->prefetch_limit = IR3_MAX_SAMPLER_PREFETCH;
+       }
++      /* Mi 9 (Adreno 640): no texture fetch ahead of the fragment shader. With it Liquid Glass's shape texture was read
++       * as if it repeated: a copy of the dock's lower edge stood 256 rows above it (402 of 402 frames; without: 0 of
++       * 317, both freshly compiled, 2026-12-30). Why the early fetch misses the sampler's clamp is not known. */
++      ctx->prefetch_limit = 0;
+    }
+ 
+    if (shader_debug_enabled(so->type, ctx->s->info.internal) ||

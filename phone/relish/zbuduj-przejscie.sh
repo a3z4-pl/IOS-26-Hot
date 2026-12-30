@@ -1,7 +1,7 @@
 #!/bin/bash
 # przejscie.c.in -> wynik/librelish_most.dylib (tablica 138 funkcji dla HotMetal2)
 set -e; cd "$(dirname "$(realpath "$0")")"
-SDK=${IOS_SDK:?path of an iPhoneOS SDK}
+SDK=${SDK:?iPhoneOS SDK}
 (cd ../most; python3 -c "import wepnij;print('\n'.join(n[1:] for n,_ in wepnij.symbole('stary/HotMetal2')[0]))") > nazwy.txt
 python3 - <<'P'
 import re

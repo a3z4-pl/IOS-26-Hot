@@ -2,7 +2,7 @@
 typedef unsigned long ul; typedef unsigned long long u64;
 extern unsigned _dyld_image_count(void); extern const void *_dyld_get_image_header(unsigned); extern const char *_dyld_get_image_name(unsigned); extern ul strlen(const char *); extern int strcmp(const char *, const char *);
 #ifdef RELISH
-extern const char *getprogname(void); extern int access(const char *, int), unlink(const char *), open(const char *, int, ...), close(int); extern long write(int, const void *, ul); extern void *dlopen(const char *, int), *dlsym(void *, const char *); extern char *dlerror(void);
+extern const char *getprogname(void); extern int access(const char *, int), unlink(const char *), open(const char *, int, ...), close(int); extern long read(int, void *, ul), write(int, const void *, ul); extern void *dlopen(const char *, int), *dlsym(void *, const char *); extern char *dlerror(void);
 #endif
 @DEKL@
 static void *const f[] = { @LISTA@ };
@@ -11,6 +11,43 @@ extern int __llvm_profile_write_file(void), access(const char *, int), unlink(co
 static void *zapis(void *u) { (void)u; for (;; usleep(200000)) if (!access("/private/var/local/pgo-zapisz", 0)) { unlink("/private/var/local/pgo-zapisz"); __llvm_profile_write_file(); } }
 __attribute__((constructor)) static void pgo(void) { void *w; if (!strcmp(getprogname(), "backboardd")) pthread_create(&w, 0, zapis, 0); }
 #endif
+/*
+ * MSAA: stary HotMetal2 pomija resolveTexture (przebieg z czterema próbkami nie zostawiał obrazu, np. mapa w Mapach). Przed jego
+ * renderCommandEncoderWithDescriptor: podajemy mostowi cele uśredniania i zapisujemy je w zbiorach bufora, tak jak on sam robi z celami rysowania.
+ */
+typedef void *ob; extern void *dlopen(const char *, int), *dlsym(void *, const char *); extern _Bool nmb_next_pass_resolve(unsigned, void *, u64, u64, u64);
+static ob (*h_msg)(void), (*h_kl)(const char *), (*h_sel)(const char *), (*h_okl)(ob), h_tekstura;
+static ob s_kol, s_idx, s_zapis, s_cel, s_uch, s_pow, s_sur, s_pis, s_wla, s_dod, s_gl, s_sz, s_lev, s_sli, s_pla; static ob (*o_prz)(ob, ob, ob);
+static void cel(ob buf, unsigned nr, ob a)
+{
+	if (!a || (((ul (*)(ob, ob))h_msg)(a, s_zapis) & ~1ul) != 2) return;	/* MultisampleResolve, StoreAndMultisampleResolve */
+	ob t = ((ob (*)(ob, ob))h_msg)(a, s_cel); if (!t || h_okl(t) != h_tekstura) return;
+	ul (*l)(ob, ob) = (ul (*)(ob, ob))h_msg; ob (*w)(ob, ob) = (ob (*)(ob, ob))h_msg; void (*d)(ob, ob, ob) = (void (*)(ob, ob, ob))h_msg;
+	if (!nmb_next_pass_resolve(nr, w(t, s_uch), l(a, s_lev), l(a, s_sli), l(a, s_pla))) return;
+	if (w(t, s_pow)) { d(w(buf, s_sur), s_dod, t); d(w(buf, s_pis), s_dod, t); }
+	d(w(buf, s_wla), s_dod, t);
+}
+static ob n_prz(ob buf, ob c, ob d)
+{
+	if (d) {
+		ob k = ((ob (*)(ob, ob))h_msg)(d, s_kol);
+		for (ul i = 0; i < 8; i++) cel(buf, (unsigned)i, ((ob (*)(ob, ob, ul))h_msg)(k, s_idx, i));
+		cel(buf, 8, ((ob (*)(ob, ob))h_msg)(d, s_gl)); cel(buf, 9, ((ob (*)(ob, ob))h_msg)(d, s_sz));
+	}
+	return o_prz(buf, c, d);
+}
+static void msaa(void)
+{
+	void *h = dlopen("/usr/lib/libobjc.A.dylib", 2); if (!h) return;
+	h_msg = (ob (*)(void))dlsym(h, "objc_msgSend"); h_kl = (ob (*)(const char *))dlsym(h, "objc_getClass"); h_sel = (ob (*)(const char *))dlsym(h, "sel_registerName"); h_okl = (ob (*)(ob))dlsym(h, "object_getClass");
+	ob (*met)(ob, ob) = (ob (*)(ob, ob))dlsym(h, "class_getInstanceMethod"), (*ust)(ob, ob) = (ob (*)(ob, ob))dlsym(h, "method_setImplementation"), (*imp)(ob) = (ob (*)(ob))dlsym(h, "method_getImplementation");
+	if (!h_msg || !h_kl || !h_sel || !h_okl || !met || !ust || !imp) return;
+	ob k = h_kl("NBCommandBuffer"), m = k ? met(k, h_sel("renderCommandEncoderWithDescriptor:")) : 0; h_tekstura = h_kl("NBTexture"); if (!m || !h_tekstura) return;
+	s_kol = h_sel("colorAttachments"); s_idx = h_sel("objectAtIndexedSubscript:"); s_zapis = h_sel("storeAction"); s_cel = h_sel("resolveTexture"); s_uch = h_sel("handle"); s_pow = h_sel("surface");
+	s_sur = h_sel("surfaces"); s_pis = h_sel("writtenSurfaces"); s_wla = h_sel("resourceOwners"); s_dod = h_sel("addObject:"); s_gl = h_sel("depthAttachment"); s_sz = h_sel("stencilAttachment");
+	s_lev = h_sel("resolveLevel"); s_sli = h_sel("resolveSlice"); s_pla = h_sel("resolveDepthPlane");
+	o_prz = (ob (*)(ob, ob, ob))imp(m); __atomic_thread_fence(__ATOMIC_SEQ_CST); ust(m, (ob)n_prz);
+}
 __attribute__((constructor)) static void wepnij(void)
 {
 	for (unsigned i = _dyld_image_count(); i-- > 0;) {
@@ -23,13 +60,19 @@ __attribute__((constructor)) static void wepnij(void)
 		if (a + b < sizeof p) {
 			for (ul k = 0; k <= b; k++) p[a + k] = g[k];
 			int raz = !access(p, 0) && !unlink(p); char q[200] = "/private/var/local/relish-"; a = strlen(q); for (ul k = 0; k <= b; k++) q[a + k] = g[k];
-			if (raz || !access(q, 0)) {
+			/* bezpiecznik dla „zawsze”: każdy start dopisuje bajt do relish-proby-PROCES, przejściówka kasuje plik po 45 s pracy; po 3 krótkich startach z rzędu (awarie) zostaje zwykły sterownik */
+			if (!raz && !access(q, 0)) {
+				char w[200] = "/private/var/local/relish-proby-", bb[4]; a = strlen(w); for (ul k = 0; k <= b; k++) w[a + k] = g[k];
+				int d = open(w, 0, 0); long ile = d >= 0 ? read(d, bb, 4) : 0; if (d >= 0) close(d);
+				if (ile < 3) { raz = 1; d = open(w, 0x209, 0666); if (d >= 0) { write(d, "x", 1); close(d); } }
+			}
+			if (raz) {
 				void *h = dlopen("/System/Library/Extensions/HotMetal2.bundle/librelish_most.dylib", 2), *z = h ? dlsym(h, "relish_tablica") : 0;
 				if (z) t = z; else { const char *e = dlerror(); int d = open("/private/var/local/relish-blad.txt", 0x201, 0644); if (d >= 0) { write(d, e ? e : "?", e ? strlen(e) : 1); close(d); } }
 			}
 		}
 #endif
 		for (ul k = 0; k < sizeof(f) / sizeof(*f); k++) s[k] = t[k];
-		return;
+		msaa(); return;
 	}
 }

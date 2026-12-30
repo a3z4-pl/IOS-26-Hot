@@ -2,7 +2,7 @@
 typedef unsigned long ul; typedef unsigned long long u64;
 extern unsigned _dyld_image_count(void); extern const void *_dyld_get_image_header(unsigned); extern const char *_dyld_get_image_name(unsigned); extern ul strlen(const char *); extern int strcmp(const char *, const char *);
 #ifdef RELISH
-extern const char *getprogname(void); extern int access(const char *, int), unlink(const char *), open(const char *, int, ...), close(int); extern long write(int, const void *, ul); extern void *dlopen(const char *, int), *dlsym(void *, const char *); extern char *dlerror(void);
+extern const char *getprogname(void); extern int access(const char *, int), unlink(const char *), open(const char *, int, ...), close(int); extern long read(int, void *, ul), write(int, const void *, ul); extern void *dlopen(const char *, int), *dlsym(void *, const char *); extern char *dlerror(void);
 #endif
 @DEKL@
 static void *const f[] = { @LISTA@ };
@@ -60,7 +60,13 @@ __attribute__((constructor)) static void wepnij(void)
 		if (a + b < sizeof p) {
 			for (ul k = 0; k <= b; k++) p[a + k] = g[k];
 			int raz = !access(p, 0) && !unlink(p); char q[200] = "/private/var/local/relish-"; a = strlen(q); for (ul k = 0; k <= b; k++) q[a + k] = g[k];
-			if (raz || !access(q, 0)) {
+			/* bezpiecznik dla „zawsze”: każdy start dopisuje bajt do relish-proby-PROCES, przejściówka kasuje plik po 45 s pracy; po 3 krótkich startach z rzędu (awarie) zostaje zwykły sterownik */
+			if (!raz && !access(q, 0)) {
+				char w[200] = "/private/var/local/relish-proby-", bb[4]; a = strlen(w); for (ul k = 0; k <= b; k++) w[a + k] = g[k];
+				int d = open(w, 0, 0); long ile = d >= 0 ? read(d, bb, 4) : 0; if (d >= 0) close(d);
+				if (ile < 3) { raz = 1; d = open(w, 0x209, 0666); if (d >= 0) { write(d, "x", 1); close(d); } }
+			}
+			if (raz) {
 				void *h = dlopen("/System/Library/Extensions/HotMetal2.bundle/librelish_most.dylib", 2), *z = h ? dlsym(h, "relish_tablica") : 0;
 				if (z) t = z; else { const char *e = dlerror(); int d = open("/private/var/local/relish-blad.txt", 0x201, 0644); if (d >= 0) { write(d, e ? e : "?", e ? strlen(e) : 1); close(d); } }
 			}
