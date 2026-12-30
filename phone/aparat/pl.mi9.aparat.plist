@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>Label</key><string>pl.mi9.aparat</string>
+	<key>EnvironmentVariables</key><dict><key>PATH</key><string>/var/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+	<key>KeepAlive</key><true/>
+	<key>RunAtLoad</key><true/>
+	<key>ProcessType</key><string>Interactive</string>
+	<key>LegacyTimers</key><true/>
+	<key>ProgramArguments</key><array><string>/var/local/bin/aparat</string><string>usluga</string><string>/private/var/local/imx586.bin</string></array>
+	<key>StandardErrorPath</key><string>/var/local/aparat.log</string>
+	<key>StandardOutPath</key><string>/var/local/aparat.log</string>
+	<key>UserName</key><string>root</string>
+</dict></plist>

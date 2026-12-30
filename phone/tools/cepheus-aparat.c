@@ -303,13 +303,40 @@ static int ekspozycja(u32 linie, u32 wzm, u32 dl)
 	teraz_linie = linie; teraz_wzm = 256 * 1024 / (1024 - kod); teraz_dl = dl;
 	return 0;
 }
+/*
+ * The system stretches a background service's sleeps to tens of ms (timer coalescing) and lets it wait for a core; the frames then
+ * overtook one another, 11 a second of the sensor's 24. A real-time thread is woken when it asks to be.
+ */
+static void drzemka(u32 us)
+{
+#ifndef TEST
+	extern int mach_wait_until(u64);
+	mach_wait_until(teraz() + (u64)us * 1000000ull / (na_ns(1000000000ull) / 1000000));
+#else
+	usleep(us);
+#endif
+}
+static void na_czas(int tak)
+{
+#ifndef TEST
+	extern unsigned int mach_thread_self(void); extern int thread_policy_set(unsigned int, unsigned int, int *, unsigned int);
+	u64 na_ms = 1000000000000ull / (na_ns(1000000000ull) / 1000);	/* ticks in 1 ms */
+	int pol[4] = { (int)(4 * na_ms), (int)(2 * na_ms), (int)(12 * na_ms), 1 }, zwykla[1] = { 1 };
+	int w = tak ? thread_policy_set(mach_thread_self(), 2, pol, 4) : thread_policy_set(mach_thread_self(), 1, zwykla, 1);
+	/* and the process's own background state and timer tier, which launchd gave it (TASK_BASE_QOS_POLICY, both tiers 0) */
+	extern unsigned int mach_task_self_; extern int task_policy_set(unsigned int, unsigned int, int *, unsigned int), setpriority(int, unsigned int, int);
+	int q[2] = { 0xff0001, 0xfe0001 }, w1 = task_policy_set(mach_task_self_, 8, q, 2), w2 = setpriority(4, 0, 0);
+	if (w | w1 | w2) printf("  priorytet: blad %d %d %d\n", w, w1, w2);
+#endif
+}
 /* frames go round NB buffers: the write master takes a new address at a frame's start and says when a frame is whole */
 static int petla(void)
 {
 	int czeka = -1, kol[2] = { 0, 0 }, nk = 0, bylo = 0; u32 zgub = 0, ust = W->ust_nr, bledy = 0, ns_linii = 1000000000u / 30 / dl_min; u64 start = teraz(), ostatnia = start, kop = 0, meldunek = start; u64 nr0 = W->nr;
 	W->dl_min = dl_min;
+	u64 poprz = start, najdl = 0, c_exp = 0, c_sen = 0, c_kop = 0; u32 n_exp = 0, n_petli = 0;
 	for (;;) {
-		u64 t = teraz();
+		u64 t = teraz(); if (t - poprz > najdl) najdl = t - poprz; poprz = t; n_petli++;
 		if (sekundy ? na_ns(t - start) > sekundy * 1000000000ull : (t > W->bicie && na_ns(t - W->bicie) > 2000000000ull)) break;
 		if (na_ns(t - ostatnia) > 1500000000ull) { printf("  klatki ustaly po %d\n", bylo); return 1; }
 		u32 s0 = rd(IFE + 0x6c), s1 = rd(IFE + 0x70), b0 = rd(IFE + 0x205c), b1 = rd(IFE + 0x2060), b2 = rd(IFE + 0x2064), f = rd(cbp + 0x58) & ~0x600u;
@@ -331,11 +358,11 @@ static int petla(void)
 			k->nr = 0; __sync_synchronize();
 			for (u32 o = 0; o < SKOK * 3000; o += CZASTKA) { u32 n = SKOK * 3000 - o < CZASTKA ? SKOK * 3000 - o : CZASTKA; if (pam_czytaj(gdzie[(u32)gotowa * NAKLATKE + o / CZASTKA], cel + o, n)) return 1; }
 			k->czas = t; k->linie = teraz_linie; k->wzm = teraz_wzm; k->dlugosc = teraz_dl; k->linia_ns = ns_linii; __sync_synchronize();
-			k->nr = ++W->nr; __sync_synchronize(); W->najnowszy = s; W->stan = 1; bylo++; kop += teraz() - t;
+			k->nr = ++W->nr; __sync_synchronize(); W->najnowszy = s; W->stan = 1; bylo++; kop += teraz() - t; if (teraz() - t > c_kop) c_kop = teraz() - t;
 		}
-		if (W->ust_nr != ust) { ust = W->ust_nr; if (ekspozycja(W->ust_linie, W->ust_wzm, W->ust_dl)) bledy |= 1u << 30; }
-		if (na_ns(t - meldunek) > 10000000000ull) { meldunek = t; printf("  klatek %d, zgubione %u, bledy %x, linia %u ns, ekspozycja %u/%u, wzm %u\n", bylo, zgub, bledy, ns_linii, teraz_linie, teraz_dl, teraz_wzm); fflush(0); }
-		usleep(2000);
+		if (W->ust_nr != ust) { ust = W->ust_nr; u64 a = teraz(); if (ekspozycja(W->ust_linie, W->ust_wzm, W->ust_dl)) bledy |= 1u << 30; a = teraz() - a; n_exp++; if (a > c_exp) c_exp = a; }
+		if (na_ns(t - meldunek) > 10000000000ull) { meldunek = t; printf("  klatek %d, zgubione %u, bledy %x, linia %u ns, ekspozycja %u/%u, wzm %u, kopia %u us, przerwa %u us (sen %u, kopia %u, ekspozycja %u x%u), petli %u\n", bylo, zgub, bledy, ns_linii, teraz_linie, teraz_dl, teraz_wzm, bylo ? (u32)(na_ns(kop) / 1000 / (u32)bylo) : 0, (u32)(na_ns(najdl) / 1000), (u32)(na_ns(c_sen) / 1000), (u32)(na_ns(c_kop) / 1000), (u32)(na_ns(c_exp) / 1000), n_exp, n_petli); najdl = c_sen = c_kop = c_exp = 0; n_exp = n_petli = 0; fflush(0); }
+		{ u64 a = teraz(); drzemka(2000); a = teraz() - a; if (a > c_sen) c_sen = a; }
 	}
 	u64 d = na_ns(teraz() - start) / 1000000;
 	printf("STRUMIEN: %d klatek w %u ms, zgubione %u, bledy %x, linia %u ns, kopia sredni czas %u us, numery od %u\n", bylo, (u32)d, zgub, bledy, ns_linii, bylo ? (u32)(na_ns(kop) / 1000 / (u32)bylo) : 0, (u32)nr0 + 1);
@@ -370,7 +397,7 @@ static int klatka(const char *plik)
 		KROK("k7 strumien\n");
 		for (u32 i = 0; i < 3; i++) wr(IFE + 0x2050 + 4 * i, ~0u);
 		wr(IFE + 0x2068, 1); wr(IFE + 0x2208, 3);
-		w = petla(); liczniki("koniec strumienia"); W->stan = w ? 2 : 0;
+		na_czas(1); w = petla(); na_czas(0); liczniki("koniec strumienia"); W->stan = w ? 2 : 0;
 		goto zeg;
 	}
 	for (int i = 0; i < 4; i++) { usleep(100000); printf("  klatek czujnika %d\n", czytaj(0x1a, 5, 1)); }

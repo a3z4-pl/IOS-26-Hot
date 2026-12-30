@@ -5,6 +5,14 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-31 00:06, camera step 4: live preview in Camera.app (main camera), 30 frames a second.** Booted `mios46`; the sources are in `phone/aparat` (APSL 2.0, after HakiOS nabu). Observed, in order:
+  1. With the service in the boot image the audio session is found, but there is no microphone: the audio source fails with 561145203 and stops the whole session. `audio_source_start` now goes on without sound whatever the error.
+  2. The sensor is mounted upside down and the ISP took its slow path. `fast_nv12()` (whole numbers, a line at a time) gives the same picture within 1 of 255: 8 ms a 1504x1128 frame instead of 30.
+  3. Camera.app's 1x is ZoomFactor 2, counted from the ultra wide, which this port does not drive yet: ZoomFactor is halved (at least 1) for the picture and reported unchanged. 0.5x therefore shows the same picture as 1x.
+  4. **launchd gives a job without `ProcessType` stretched timers: `usleep(2000)` took 54 ms on average, with `Interactive` 2.5 ms** (`LegacyTimers` alone does not help; nor does a real-time thread). The sensor loop lost half the frames. `pl.mi9.aparat` and `pl.mi9.latarka` are now `Interactive`. Any new polling service needs it.
+  5. The big (recording) stream is given one frame in 60 outside recording. `cameracaptured` uses about 2.2 cores with the preview open.
+  Not tried: taking a photo, video, zoom, focus (the lens motor is not driven), colour matrix. `mios47` holds all this; built, not booted.
+
 - **2026-12-30 23:30, camera step 3: continuous frames, and iOS's own camera service takes them (live test; `mios46` built, not booted).** Observed: `aparat strumien` 149 frames in 5002 ms, none dropped, no errors, three buffers round robin;
   `aparat usluga` copies them to shared memory (`phone/tools/aparat-wspolny.h`) while a reader's heartbeat is fresh and powers the camera down 2 s after it stops. `cameracaptured` with an injected capture device (based on HakiOS nabu,
   APSL 2.0) was registered live through launchd, ran as `mobile`, opened the shared memory, read exposure and gain, and the Camera app built its photo session.
