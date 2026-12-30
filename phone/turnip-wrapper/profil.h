@@ -2,8 +2,15 @@
  * Profil procesora od środka (tylko na żądanie): plik /private/var/local/profil-start włącza na PROBEK próbek
  * (dawniej ITIMER_PROF, ale ten trafia głównie w wyjścia z jądra) wątek, który co 1 ms wysyła sygnał wątkom w stanie „działa”; próbka = stos wątku, który akurat zużywa procesor. Wynik: /private/var/local/profil.bin (adresy) i profil-obrazy.txt.
  */
+#ifndef WATKI		/* -DWATKI=1: tylko wątek główny, gęściej */
+#define WATKI 0
+#endif
+#ifndef PROBEK
 #define PROBEK 6000
+#endif
+#ifndef GLEB		/* -DGLEB=110: całe stosy SpringBoarda (profil-gleboki.py) */
 #define GLEB 30
+#endif
 typedef struct { u64 w; u64 pc[GLEB]; } probka;
 extern int sigaction(int, const void *, void *), unlink(const char *);
 extern void *calloc(ul, ul); extern int mincore(const void *, ul, char *), *__error(void);
@@ -15,7 +22,7 @@ static void *pr_watek(void *u)
 	(void)u; unsigned ja = mach_thread_self();
 	while (__atomic_load_n(&pr_stan, __ATOMIC_ACQUIRE) == 1) {
 		unsigned *t, n; if (task_threads(mach_task_self_, &t, &n)) break;
-		for (int r = 0; r < 20; r++) { for (unsigned k = 0; k < n; k++) { unsigned b[10], c = 10; if (t[k] != ja && !thread_info(t[k], 3, b, &c) && b[6] == 1) __pthread_kill(t[k], 27); } usleep(900); }	/* THREAD_BASIC_INFO, TH_STATE_RUNNING */
+		for (int r = 0; r < (WATKI ? 2000 : 20) && pr_stan == 1; r++) { for (unsigned k = 0; k < (WATKI ? 1 : n); k++) { unsigned b[10], c = 10; if (t[k] != ja && !thread_info(t[k], 3, b, &c) && b[6] == 1) __pthread_kill(t[k], 27); } usleep(WATKI ? 350 : 900); }	/* THREAD_BASIC_INFO, TH_STATE_RUNNING */
 		for (unsigned k = 0; k < n; k++) mach_port_deallocate(mach_task_self_, t[k]);
 		vm_deallocate(mach_task_self_, (ul)t, n * 4ul);
 	}
@@ -53,12 +60,12 @@ static void profil(void)	/* wołane z nakładki, w zwykłym miejscu, nie w obsł
 	__atomic_store_n(&pr_stan, 1, __ATOMIC_RELEASE); void *w; if (!pthread_create(&w, 0, pr_watek, 0)) pthread_detach(w);
 }
 
-/* Profil innego procesu niż backboardd: gdy przy ładowaniu nakładki istnieje plik profil-NAZWA, własny wątek czeka na profil-start, a kończy na profil-stop. */
+/* Profil innego procesu niż backboardd: gdy przy ładowaniu nakładki istnieje plik profil-NAZWA, własny wątek czeka na profil-start-inny, a kończy na profil-stop. */
 static void *pr_pilot(void *u)
 {
 	(void)u; char b[1200];
 	for (;; usleep(50000)) {
-		if (access("/private/var/local/profil-start", 0) || unlink("/private/var/local/profil-start")) continue;
+		if (access("/private/var/local/profil-start-inny", 0) || unlink("/private/var/local/profil-start-inny")) continue;
 		if (!pr) pr = calloc(PROBEK + 1, sizeof(probka)); if (!pr) return 0;
 		for (int k = 0; k < PROBEK; k++) { pr[k].w = 0; for (int j = 0; j < GLEB; j++) pr[k].pc[j] = 0; }
 		pr_n = 0; struct { void *h; unsigned m; int f; } a = { (void *)pr_sygnal, 0, 0x42 }; sigaction(27, &a, 0);

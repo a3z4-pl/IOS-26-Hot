@@ -5,6 +5,11 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 18:10, smoothness: the cpu 7 pinning had been lost since the battery kernel (up to `mios42`).** Observed: `kern.sched_thread_bind_cpu` returned EPERM for backboardd, because the kernel recipe no longer ran
+  `tools/set-thread-bind.py`. It is back in `mios43` (built, not booted). Opening an app, measured on `mios42`: a pause of 100-250 ms, all SpringBoard's main thread (full stacks: switcher layout computed twice, the live
+  overlay's status bar, one JPEG snapshot decode; page faults are few), then the zoom at 32-42 fps with 21-24 ms of backboardd CPU a frame on two threads (11 + 9 ms) and about 17-20 ms of GPU in 8-10 full-screen passes.
+  The home screen blur makes no measurable difference. To try in `mios43`: SpringBoard's main thread on cpu 7 too (`rdzen-sb.h`, file `/private/var/local/sb-rdzen`, off by default) and a 750x1624@2 canvas (`mios43m`, 18 % fewer pixels).
+
 - **2026-12-30 17:45, `mios42` is in `recovery` and runs; the battery was replaced.** After a full power-off: touch works (user), video and landscape full screen work from the first start (60 updates/s,
   no new sound gaps while playing). The new battery: `bms/` in TWRP says 3259 of 3300 mAh, 0 cycles, so the image now has `cepfcc=3300 cepcyc=0`. It charges under both systems (iOS: 865 mA from a PC port).
   Still seen: `analyticsd` crashes three times at boot, `mobileassetd` once.

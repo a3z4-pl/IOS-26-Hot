@@ -3,7 +3,9 @@
  * (cel, formaty, próbki, wczytanie/zapis, rozwiązanie, liczba rysowań). Tylko do diagnostyki; włącza go #include w nakladka.c.
  */
 static int pz_stan; static int pz_fd = -1; static unsigned pz_ile;
+#ifndef PZ_MAX
 #define PZ_MAX 6000
+#endif
 static int pz(void)
 {
 	if (pz_stan) return pz_stan == 1;
@@ -13,7 +15,8 @@ static int pz(void)
 	pz_fd = open(p, 0x601, 0666); char b[260]; snprintf(b, sizeof(b), "przebiegi: %s fd %d", p, pz_fd); dziennik(b);
 	pz_stan = pz_fd >= 0 ? 1 : 2; return pz_stan == 1;
 }
-#define PZ(...) do { if (pz() && __atomic_fetch_add(&pz_ile, 1, __ATOMIC_RELAXED) < PZ_MAX) { char pb[400]; int pn = snprintf(pb, sizeof(pb), __VA_ARGS__); if (pn > 399) pn = 399; write(pz_fd, pb, (ul)pn); } } while (0)
+static int pz_pisz = 1;	/* -DPZ_CHWILA: tylko gdy istnieje plik /private/var/local/pz-teraz, sprawdzany przy zgłoszeniach */
+#define PZ(...) do { if (pz() && pz_pisz && __atomic_fetch_add(&pz_ile, 1, __ATOMIC_RELAXED) < PZ_MAX) { char pb[400]; int pn = snprintf(pb, sizeof(pb), __VA_ARGS__); if (pn > 399) pn = 399; write(pz_fd, pb, (ul)pn); } } while (0)
 typedef struct { u64 k; unsigned f, w, h, s, u, z; } pz_o; static pz_o pz_t[4096]; static unsigned pz_tn;
 static void pz_dod(u64 k, pz_o o) { o.k = k; pz_t[__atomic_fetch_add(&pz_tn, 1, __ATOMIC_RELAXED) & 4095] = o; }
 static pz_o pz_zn(u64 k) { for (unsigned i = 1; i <= 4096; i++) { pz_o *o = &pz_t[(pz_tn - i) & 4095]; if (o->k == k) return *o; } return (pz_o){ 0 }; }
@@ -75,19 +78,30 @@ static PFN_vkCmdEndRenderPass2 z_erp2; static void VKAPI_CALL q_erp2(VkCommandBu
 static PFN_vkCmdCopyImage z_ki; static void VKAPI_CALL q_ki(VkCommandBuffer c, VkImage a, VkImageLayout l, VkImage b, VkImageLayout m, uint32_t n, const VkImageCopy *r) { pz_o x = pz_zn((u64)a), y = pz_zn((u64)b); PZ("KOPIA %x fmt %u %ux%u -> %x fmt %u %ux%u\n", (unsigned)((u64)a >> 4) & 0xfffffff, x.f, x.w, x.h, (unsigned)((u64)b >> 4) & 0xfffffff, y.f, y.w, y.h); z_ki(c, a, l, b, m, n, r); }
 static PFN_vkCmdBlitImage z_kb; static void VKAPI_CALL q_kb(VkCommandBuffer c, VkImage a, VkImageLayout l, VkImage b, VkImageLayout m, uint32_t n, const VkImageBlit *r, VkFilter f) { pz_o x = pz_zn((u64)a), y = pz_zn((u64)b); PZ("BLIT fmt %u %ux%u -> fmt %u %ux%u\n", x.f, x.w, x.h, y.f, y.w, y.h); z_kb(c, a, l, b, m, n, r, f); }
 static PFN_vkCmdDispatch z_dp; static void VKAPI_CALL q_dp(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) { PZ("OBLICZENIA %u %u %u\n", x, y, z); z_dp(c, x, y, z); }
-static PFN_vkCmdDraw z_d; static void VKAPI_CALL q_d(VkCommandBuffer c, uint32_t v, uint32_t n, uint32_t f, uint32_t g) { if (pz()) { pz_b *b = pz_bz(c); b->d++; b->v += v * n; } z_d(c, v, n, f, g); }
-static PFN_vkCmdDrawIndexed z_di; static void VKAPI_CALL q_di(VkCommandBuffer c, uint32_t v, uint32_t n, uint32_t f, int32_t o, uint32_t g) { if (pz()) { pz_b *b = pz_bz(c); b->d++; b->v += v * n; } z_di(c, v, n, f, o, g); }
-static PFN_vkCmdDrawIndexedIndirect z_dii; static void VKAPI_CALL q_dii(VkCommandBuffer c, VkBuffer u, VkDeviceSize o, uint32_t n, uint32_t s) { if (pz()) { pz_bz(c)->d++; } z_dii(c, u, o, n, s); }
+typedef struct { u64 k; unsigned h, n; } pz_sh; static pz_sh pz_m[4096], pz_pp[4096]; static unsigned pz_mn, pz_ppn;
+static unsigned pz_szukaj(pz_sh *t, unsigned n, u64 k, unsigned *r) { for (unsigned i = 1; i <= 4096; i++) { pz_sh *o = &t[(n - i) & 4095]; if (o->k == k) { if (r) *r = o->n; return o->h; } } return 0; }
+static PFN_vkCreateShaderModule z_sm; static VkResult VKAPI_CALL q_sm(VkDevice d, const VkShaderModuleCreateInfo *i, const VkAllocationCallbacks *a, VkShaderModule *m)
+{ VkResult r = z_sm(d, i, a, m); if (!r) { unsigned h = 2166136261u; for (ul k = 0; k < i->codeSize / 4; k++) h = (h ^ i->pCode[k]) * 16777619u; pz_m[__atomic_fetch_add(&pz_mn, 1, __ATOMIC_RELAXED) & 4095] = (pz_sh){ (u64)*m, h, (unsigned)i->codeSize }; } return r; }
+static __thread unsigned pz_fs, pz_fr; static __thread VkRect2D pz_nc;
+static PFN_vkCmdSetScissor z_sc; static void VKAPI_CALL q_sc(VkCommandBuffer c, uint32_t f, uint32_t n, const VkRect2D *r) { if (n) pz_nc = r[0]; z_sc(c, f, n, r); }
+#define PZD(v, n) PZ("     r %u x%u wyc %dx%d+%d+%d fs %08x/%u\n", v, n, pz_nc.extent.width, pz_nc.extent.height, pz_nc.offset.x, pz_nc.offset.y, pz_fs, pz_fr)
+static PFN_vkCmdDraw z_d; static void VKAPI_CALL q_d(VkCommandBuffer c, uint32_t v, uint32_t n, uint32_t f, uint32_t g) { if (pz()) { pz_b *b = pz_bz(c); b->d++; b->v += v * n; } PZD(v, n); z_d(c, v, n, f, g); }
+static PFN_vkCmdDrawIndexed z_di; static void VKAPI_CALL q_di(VkCommandBuffer c, uint32_t v, uint32_t n, uint32_t f, int32_t o, uint32_t g) { if (pz()) { pz_b *b = pz_bz(c); b->d++; b->v += v * n; } PZD(v, n); z_di(c, v, n, f, o, g); }
+static PFN_vkCmdDrawIndexedIndirect z_dii; static void VKAPI_CALL q_dii(VkCommandBuffer c, VkBuffer u, VkDeviceSize o, uint32_t n, uint32_t s) { if (pz()) { pz_bz(c)->d++; } PZD(0, 0); z_dii(c, u, o, n, s); }
 static PFN_vkCmdDrawIndirect z_dn; static void VKAPI_CALL q_dn(VkCommandBuffer c, VkBuffer u, VkDeviceSize o, uint32_t n, uint32_t s) { if (pz()) { pz_bz(c)->d++; } z_dn(c, u, o, n, s); }
-static PFN_vkCmdBindPipeline z_bp; static void VKAPI_CALL q_bp(VkCommandBuffer c, VkPipelineBindPoint q, VkPipeline p) { if (pz() && !q) pz_bz(c)->p++; z_bp(c, q, p); }
-static PFN_vkQueueSubmit z_qs; static VkResult VKAPI_CALL q_qs(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) { VkResult r = z_qs(q, n, s, f); PZ("ZGLOSZENIE %u -> %d\n", n, r); return r; }
-static PFN_vkCreateGraphicsPipelines z_gp; static VkResult VKAPI_CALL q_gp(VkDevice d, VkPipelineCache pc, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) { VkResult r = z_gp(d, pc, n, ci, a, p); PZ("POTOK %u -> %d\n", n, r); return r; }
+static PFN_vkCmdBindPipeline z_bp; static void VKAPI_CALL q_bp(VkCommandBuffer c, VkPipelineBindPoint q, VkPipeline p) { if (pz() && !q) { pz_bz(c)->p++; pz_fs = pz_szukaj(pz_pp, pz_ppn, (u64)p, &pz_fr); } z_bp(c, q, p); }
+static PFN_vkQueueSubmit z_qs; static VkResult VKAPI_CALL q_qs(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) { VkResult r = z_qs(q, n, s, f);
+#ifdef PZ_CHWILA
+	pz_pisz = !access("/private/var/local/pz-teraz", 0);
+#endif
+	PZ("ZGLOSZENIE %u -> %d\n", n, r); return r; }
+static PFN_vkCreateGraphicsPipelines z_gp; static VkResult VKAPI_CALL q_gp(VkDevice d, VkPipelineCache pc, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) { VkResult r = z_gp(d, pc, n, ci, a, p); PZ("POTOK %u -> %d\n", n, r); for (uint32_t k = 0; !r && k < n; k++) for (uint32_t j = 0; j < ci[k].stageCount; j++) if (ci[k].pStages[j].stage == VK_SHADER_STAGE_FRAGMENT_BIT) { pz_sh o = { (u64)p[k], 0, 0 }; o.h = pz_szukaj(pz_m, pz_mn, (u64)ci[k].pStages[j].module, &o.n); pz_pp[__atomic_fetch_add(&pz_ppn, 1, __ATOMIC_RELAXED) & 4095] = o; } return r; }
 #define H(nazwa, z, q) if (!strcmp(n, nazwa) || !strcmp(n, nazwa "KHR")) { z = (typeof(z))f; return (PFN_vkVoidFunction)q; }
 static PFN_vkVoidFunction pz_podmien(const char *n, PFN_vkVoidFunction f)
 {
 	if (!f || !pz()) return f;
 	H("vkCreateImage", z_ci, q_ci) H("vkCreateImageView", z_cv, q_cv) H("vkCmdBeginRendering", z_br, q_br) H("vkCmdEndRendering", z_er, q_er) H("vkCmdBeginRenderPass", z_rp, q_rp) H("vkCmdBeginRenderPass2", z_rp2, q_rp2) H("vkCmdEndRenderPass", z_erp, q_erp) H("vkCmdEndRenderPass2", z_erp2, q_erp2) H("vkCreateRenderPass", z_crp, q_crp) H("vkCreateRenderPass2", z_crp2, q_crp2) H("vkCreateFramebuffer", z_cf, q_cf)
-	H("vkCmdCopyImage", z_ki, q_ki) H("vkCmdBlitImage", z_kb, q_kb) H("vkCmdDispatch", z_dp, q_dp) H("vkCmdDraw", z_d, q_d) H("vkCmdDrawIndexed", z_di, q_di)
+	H("vkCreateShaderModule", z_sm, q_sm) H("vkCmdSetScissor", z_sc, q_sc) H("vkCmdCopyImage", z_ki, q_ki) H("vkCmdBlitImage", z_kb, q_kb) H("vkCmdDispatch", z_dp, q_dp) H("vkCmdDraw", z_d, q_d) H("vkCmdDrawIndexed", z_di, q_di)
 	H("vkCmdDrawIndexedIndirect", z_dii, q_dii) H("vkCmdDrawIndirect", z_dn, q_dn) H("vkCmdBindPipeline", z_bp, q_bp) H("vkQueueSubmit", z_qs, q_qs) H("vkCreateGraphicsPipelines", z_gp, q_gp)
 	return f;
 }

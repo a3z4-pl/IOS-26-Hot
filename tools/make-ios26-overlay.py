@@ -771,7 +771,7 @@ def main():
     if missing_keep:
         raise RuntimeError(f'refusing to build overlay: required LaunchDaemons missing: {missing_keep}')
 
-    wp_class = '414w-896h@2x~iphone' if args.wallpaper_size == '828x1792' else '375w-812h@3x~iphone'
+    wp_class = {'828x1792': '414w-896h@2x~iphone', '750x1624': '375w-812h@2x~iphone'}.get(args.wallpaper_size, '375w-812h@3x~iphone')
     wp_assets = None
     wp_defaults = {}
     if args.wallpaper:
