@@ -5,6 +5,11 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 12:50, video plays (YouTube, picture and sound).** `mios41` is in `recovery` and runs. Hiding the display key stopped the first abort of `mediaplaybackd`; then it hung in `PKDGetSystemCPC` (a Mach
+  request, very likely to `com.apple.lskdd`) until CoreMedia's 30 s watchdog killed it, because the stand-in in `mios41` only slept. `phone/tools/cepheus-idle.c` now receives each request and destroys it, so the
+  caller gets an error at once: video starts. Live on the phone; in `mios42` (built, NOT started). **A start of `mios41` puts the sleeping one back and video hangs again.** Measured over 12 s of playback: sound
+  without new underruns, about 30 screen updates/s, whole system 73 % of a core. Not checked: full screen, 60 fps, long playback, protected content (will not work).
+
 - **2026-12-30 12:40, where the long hitches come from.** Opening/closing an app: gaps of 150-250 ms, all at the moment a gesture starts or ends, none explained by other processes. SpringBoard's main thread
   computes the switcher layout there (profile: hundreds of small calls, objc_msgSend on top with 10 %, no hot spot). `lskdd` died and was restarted every second (701 times in 24 min): replacing it with a program
   that only sleeps (`phone/tools/cepheus-idle.c`, in `mios41`) did NOT change the hitches (A/B, 2 rounds), but launchd's load at rest is now 0.6 % of a core (about 3 % on average before). At rest the whole system uses 35 % of a core.
