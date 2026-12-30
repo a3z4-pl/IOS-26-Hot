@@ -5,6 +5,12 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+- **2026-12-30 12:20, the flashlight works from Control Center (live on mios40; in `mios41`, NOT started yet).** Observed: the button lights up, the slider's steps arrive (850 -> 108 mA per LED), off
+  turns the module off (registers read back). Whether light is seen: not yet confirmed by a person. Hardware: PM8150L flash-led-v2 (SID 5, 0xd300, type 18/04), two LEDs on channels 0 and 1, 500 mA torch
+  limit each in the device tree; here at most 125 mA each. No kernel change (`rmxtorch=0` stays): `phone/tools/cepheus-latarka.c` as a service (`usluga`) reads levels from a fifo and turns off on a fault,
+  the PM8150L thermal alarm, a 45 C battery or after 10 minutes. SpringBoard side `latarka.h`: AVFlashlight's methods are replaced, because its `init` returns nil without cameracaptured; the shared
+  SBUIFlashlightController may exist before our library loads and then gets the LED added later. Other apps that use AVFlashlight or AVCaptureDevice's torch are not covered.
+
 - **2026-12-30 01:06, `mios40` runs from `recovery` (written and read back 00:58).** Observed: Wi-Fi joined by itself within 37 s of boot (-72 dBm this time, so the +10 dB change is not proven by it), no ghost
   fingers, `gps-mi9` started by launchd and follows the arrow (no fix yet indoors in 97 s), Maps draws. Bus votes: about 2000 sent from userland through the same routine; twice
   `cepheus rpmh: vote ... was over before the first look` where the old code would have quarantined the channel, and everything went on. App switcher 47-56 fps (37-39 in the slow state), copying a frame
