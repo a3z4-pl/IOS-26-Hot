@@ -36,6 +36,10 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
   **mios48 is in recovery** (31 Dec 14:21; read back equal), booted, touch works (user). After the boot: the camera's library is the image's, preview 24 frames a second in
      the dark; the kernel's step in between came on by itself once the preview was steady ("cepheus calm: to 1" at 204 s; after opening the camera the display drew 45 to 59 a second
      for a while and the clocks stayed up). What it saves is not known: the phone was charging, the hottest sensor 69 to 83 C.
+  **Battery percentage across restarts** (31 Dec; 35 % in iOS, 22 % in TWRP three minutes later). Observed: iOS shows the PM8150B gauge's own number, and the gauge jumps over a restart,
+     both ways (29 -> 34, 48 -> 47, 35 -> 22). The rest voltage worked out from voltage, current and about 0.1 ohm fits 33 to 38 % before (iOS was right) and 24 to 37 % after, by the
+     tables of three other 4.4 V cells in the Android kernel. Guess: the gauge starts its estimate anew at boot from a voltage pulled down by load. Nothing changed in the
+     port; a full charge should give the gauge a sure point, not tried yet.
   Not checked: zoom above 1x in a photograph (it may be applied twice), a recorded video (no microphone yet). **Phone face down on a desk = false touches**: the panel reported a finger at one place (582, 2131) for 45 minutes, which changed the mode and held the shutter. Look at the `stfts: so far` lines before blaming the app.
 - **2026-12-31 00:30, the Camera icon, and a camera that went black after some 40 starts.** On top of `mios46`, live; all of it is in `recovery-mios47.img` (built, not flashed). Observed:
   1. Camera.app has the tag `still-camera` and MobileGestalt says there is no camera, so SpringBoard hid the icon. `turnip-wrapper/ikona.h` answers `-[SBApplicationInfo tags]` without it; the icon is on the first page and opens the camera. Off: `/private/var/local/bez-ikony-aparatu`.
