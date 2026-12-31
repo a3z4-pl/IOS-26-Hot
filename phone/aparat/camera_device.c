@@ -439,6 +439,7 @@ struct output {
 	const char *    name;
 	CFDictionaryRef config;                 /* from VideoOutputConfigurations */
 	bool            enabled;
+	bool            stale;                  /* the graph this configuration was for is gone, and the new one gave none yet */
 	void *          handler;                /* a block: ^(CVPixelBufferRef, CMTime) */
 	bool            said_shape;
 	uint64_t        delivered, refused;
@@ -906,6 +907,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 					CFRelease(out->config);
 				}
 				out->config = config;
+				out->stale = false;
 			} else if (enabled) {
 				int64_t on = 1;
 
@@ -927,6 +929,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 				if (out->handler != NULL) {
 					_Block_release(out->handler);
 				}
+				out->stale |= copy == NULL;
 				out->handler = copy;    /* (a copy of our own: a block only retained was gone in the middle of a change of mode) */
 			}
 			if (out->trace_updates++ < 12) {
@@ -2075,8 +2078,17 @@ worker(void *context)
 				continue;
 			}
 			if (!still) {
-				/* the big stream is for recording; the photo preview is the other one, and this one costs three cores */
-				if (i == 0 && !recording && out->delivered > 2 && f->sequence % 60 != 0) {
+				/*
+				 * The big stream is for recording and costs three cores: with a preview on the other one it gets a
+				 * frame now and then. A photograph's graph (4:3) has its preview on this one and no other: every frame.
+				 */
+				const struct output *other = &s->out[1];
+				bool preview_there = other->handler != NULL && other->config != NULL && other->enabled && !other->stale;
+
+				if (i == 1 && out->stale) {
+					continue;       /* video's preview, not in a photograph's graph */
+				}
+				if (i == 0 && preview_there && !recording && out->delivered > 2 && f->sequence % 60 != 0) {
 					continue;
 				}
 				if (!full && !skip_moving && deliver(s, out, &isp, f, raw, metadata, pts, video_mode, &scratch)) {
