@@ -9,11 +9,12 @@
 #define AP_SLOT   15040512u		/* 918 pages of 16 KB, a frame is 15024000 */
 #define AP_DANE   16384u
 #define AP_ROZMIAR (AP_DANE + AP_SLOTY * AP_SLOT)
-struct ap_klatka { unsigned long long nr, czas; unsigned linie, linia_ns, wzm, dlugosc, rez[8]; };	/* wzm: 256 = 1x */
+struct ap_klatka { unsigned long long nr, czas; unsigned linie, linia_ns, wzm, dlugosc, ostrosc, rez[7]; };	/* wzm: 256 = 1x; ostrosc: lens position + 1, 0 none */
 struct ap_wspolna {
 	volatile unsigned magia, najnowszy, stan, dl_min;		/* stan: 0 off, 1 frames, 2 it failed */
 	volatile unsigned long long bicie, nr;
 	volatile unsigned ust_nr, ust_linie, ust_wzm, ust_dl;		/* a reader's exposure: values first, then ust_nr + 1 */
 	struct ap_klatka kl[AP_SLOTY];
 	volatile int klient;						/* cameracaptured's pid: the service raises its memory limit */
+	volatile unsigned af_nr, af_poz;				/* a reader's lens position: af_poz first, then af_nr + 1 */
 };

@@ -8,7 +8,9 @@
  * Everything goes through /dev/pmem; every wait is bounded; the state is put back after a failure too.
  * Frame path: CSIPHY 1 (C-PHY, 3 trios) -> CSID 1 RDI0 -> IFE 1 write master 0 -> our own SMMU tables -> pieces of 2 MB to 256 KB.
  * TABLE (sensor registers, u16 address + u16 value) comes from the phone's own vendor files and is not in this repository.
- * The lens motor is not touched.
+ * Lens motor on the sensor's bus, 2.8 V behind TLMM 24 (dtbo gpio-regulator@1, actuator_rear_regulator). Which one depends on who made the
+ * module: Luxvisions AK7374 at 0x74 (position << 6 in register 0, active when 2 is written 0; from 50, 398 steps), Semco LC898217XC at 0x72
+ * (position in 0x84, ready when 0xb3 reads 0; from 100, 400 steps), by their module files. No answer leaves a fixed focus.
  */
 typedef unsigned int u32; typedef unsigned long long u64;
 #include "aparat-wspolny.h"
@@ -77,10 +79,10 @@ extern int zle_io; u32 rd(u32); void wr(u32, u32); int szyna(const char *, u32, 
 #define GCC 0x00100000u
 #define CC  0x0ad00000u
 #define CCI 0x0ac4a000u
-/* TLMM 0x03000000 + tile + 0x1000 * pin: north 14 19 20, east 30, south 59 132 */
-enum { P_MCLK, P_SDA, P_SCL, P_RESET, P_VDIG, P_VIO, PN };
-static const u32 pin[PN] = { 0x0390e000, 0x03913000, 0x03914000, 0x0351e000, 0x03d3b000, 0x03d84000 };
-static const char *const pin_n[PN] = { "mclk14", "sda19", "scl20", "reset30", "vdig59", "vio132" };
+/* TLMM 0x03000000 + tile + 0x1000 * pin: north 14 19 20, east 24 30, south 59 132 */
+enum { P_MCLK, P_SDA, P_SCL, P_RESET, P_VDIG, P_VIO, P_VAF, PN };
+static const u32 pin[PN] = { 0x0390e000, 0x03913000, 0x03914000, 0x0351e000, 0x03d3b000, 0x03d84000, 0x03518000 };
+static const char *const pin_n[PN] = { "mclk14", "sda19", "scl20", "reset30", "vdig59", "vio132", "vaf24" };
 static u32 pin_cfg[PN], pin_io[PN];
 
 /* the log reaches the disk before a step that could hang the bus */
@@ -118,10 +120,11 @@ static int cci_start(void)
 	wr(CCI + 0x20c, 116); wr(CCI + 0x210, 3u << 4 | 2);
 	return 0;
 }
-/* n <= 2 bytes at a 16-bit register; -1 no answer */
-static int czytaj(u32 sid, u32 reg, u32 n)
+/* n <= 2 bytes at a register of ab bytes; -1 no answer */
+#define czytaj(sid, reg, n) czytaj_a(sid, reg, 2, n)
+static int czytaj_a(u32 sid, u32 reg, u32 ab, u32 n)
 {
-	u32 w[5] = { 1 | sid << 4 | 3u << 16, 6, 11 | 2u << 4 | (reg >> 8 & 255) << 8 | (reg & 255) << 16, 10 | n << 4, 7 }, st = 0;
+	u32 w[5] = { 1 | sid << 4 | 3u << 16, 6, ab == 1 ? 11 | 1u << 4 | (reg & 255) << 8 : 11 | 2u << 4 | (reg >> 8 & 255) << 8 | (reg & 255) << 16, 10 | n << 4, 7 }, st = 0;
 	wr(CCI + 0xc08, ~0u); wr(CCI + 0xc14, ~0u); wr(CCI + 0xc00, 1);
 	for (int i = 0; i < 5; i++) wr(CCI + 0x310 + QOFF, w[i]);
 	wr(CCI + 0x300 + QOFF, rd(CCI + 0x304 + QOFF)); wr(CCI + 8, 1u << 3);
@@ -154,14 +157,15 @@ static unsigned short tab[2048][2]; static int tab_n;
 static u64 blok[CZASTEK], gdzie[CZASTEK], tablice; static int smr = -1; static u32 cbp;
 static int wzmocnienie = 896, ustalenie = 0x0e, bufory = 1; static u32 sekundy, dl_min = 3000; static struct ap_wspolna *W;
 
-/* sensor writes, 16 to a queue batch, on master 1 queue 0 */
-static int zapisz(const unsigned short (*t)[2], int n)
+/* writes of three bytes (t[0] high, t[0] low, t[1]), 16 to a queue batch, on master 1 queue 0 */
+#define zapisz(t, n) zapisz_do(0x1a, t, n)
+static int zapisz_do(u32 sid, const unsigned short (*t)[2], int n)
 {
 	const u32 q = 0x200;
 	for (int i = 0; i < n;) {
 		u32 st = 0; int k = n - i < 16 ? n - i : 16;
 		wr(CCI + 0xc08, ~0u); wr(CCI + 0xc14, ~0u); wr(CCI + 0xc00, 1);
-		wr(CCI + 0x310 + q, 1 | 0x1a << 4 | 3u << 16); wr(CCI + 0x310 + q, 6);
+		wr(CCI + 0x310 + q, 1 | sid << 4 | 3u << 16); wr(CCI + 0x310 + q, 6);
 		for (int j = i; j < i + k; j++) wr(CCI + 0x310 + q, 9 | 3u << 4 | (u32)(t[j][0] >> 8) << 8 | (u32)(t[j][0] & 255) << 16 | (u32)(t[j][1] & 255) << 24);
 		wr(CCI + 0x310 + q, 7); wr(CCI + 0x310 + q, 8 | 1u << 8);
 		wr(CCI + 0x300 + q, rd(CCI + 0x304 + q)); wr(CCI + 8, 1u << 2);
@@ -172,6 +176,32 @@ static int zapisz(const unsigned short (*t)[2], int n)
 	return 0;
 }
 static u32 teraz_linie, teraz_wzm, teraz_dl;
+/* the lens: af_jest once the motor answers; frames report a position only when all of their exposure was after the move and its settling */
+static const struct silnik { u32 sid, rej, prz, min, max; const char *n; } silniki[2] = { { 0x74, 0, 6, 50, 500, "AK7374" }, { 0x72, 0x84, 0, 100, 560, "LC898217XC" } }, *AF;
+static int af_jest; static u32 af_teraz, af_pewna, af_byla; static u64 af_czas;
+static int af_ustaw(u32 poz)
+{
+	if (poz < AF->min) poz = AF->min;
+	if (poz > AF->max) poz = AF->max;
+	const u32 v = poz << AF->prz; const unsigned short t[1][2] = { { (unsigned short)(AF->rej << 8 | v >> 8), (unsigned short)(v & 255) } };
+	if (zapisz_do(AF->sid, t, 1)) { af_jest = 0; printf("  silnik ostrosci przestal odpowiadac\n"); return 1; }
+	af_teraz = poz; af_czas = teraz();
+	return 0;
+}
+static void af_start(void)
+{
+	/* AK7374: registers 1 and 2 together, both 0, is the position's low half and "active" */
+	static const unsigned short czynny[1][2] = { { 0x100, 0 } };
+	af_jest = 0; AF = 0;
+	for (int i = 0; i < 2 && !AF; i++) if (czytaj_a(silniki[i].sid, i ? 0xb3 : 0, 1, 1) >= 0) AF = &silniki[i];
+	if (!AF) { printf("  silnik ostrosci nie odpowiada, zostaje bez ostrosci\n"); return; }
+	if (AF == &silniki[1]) { int g = 1; for (int i = 0; i < 10 && g; i++) { usleep(1000); g = czytaj_a(AF->sid, 0xb3, 1, 1); } if (g) { printf("  silnik ostrosci niegotowy (%d)\n", g); return; } }
+	af_jest = 1; if (!af_byla) af_byla = AF->min + 150;
+	if (af_ustaw(af_byla) || (AF == silniki && zapisz_do(AF->sid, czynny, 1)) || (AF == silniki && af_ustaw(af_byla))) { af_jest = 0; return; }
+	af_pewna = af_teraz; printf("  silnik ostrosci %s, pozycja %u\n", AF->n, af_teraz);
+}
+/* let the lens down before its supply goes */
+static void af_stop(void) { if (!af_jest) return; af_byla = af_teraz; while (af_jest && af_teraz > AF->min) { if (af_ustaw(af_teraz > AF->min + 80 ? af_teraz - 80 : AF->min)) break; usleep(4000); } af_jest = 0; }
 static int pll(u32 b, u32 l, u32 alfa, u32 dziel, const char *n)
 {
 	if ((rd(b) >> 31) && (rd(b) & 1)) { printf("  %s juz chodzi, nie nasz\n", n); return 1; }
@@ -393,7 +423,7 @@ static int petla(void)
 {
 	u32 niepelne = 0, z_got = 0;
 	int pasy = !access("/private/var/local/aparat-pasy-y", 0) ? 2 : !access("/private/var/local/aparat-pasy", 0);
-	int czeka = -1, kol[2] = { 0, 0 }, nk = 0, bylo = 0; u32 zgub = 0, ust = W->ust_nr, bledy = 0, ns_linii = 1000000000u / 30 / dl_min; u64 start = teraz(), ostatnia = start, kop = 0, meldunek = start; u64 nr0 = W->nr;
+	int czeka = -1, kol[2] = { 0, 0 }, nk = 0, bylo = 0; u32 zgub = 0, ust = W->ust_nr, ust_af = W->af_nr, bledy = 0, ns_linii = 1000000000u / 30 / dl_min; u64 start = teraz(), ostatnia = start, kop = 0, meldunek = start; u64 nr0 = W->nr;
 	W->dl_min = dl_min;
 	u64 poprz = start, najdl = 0, c_exp = 0, c_sen = 0, c_kop = 0; u32 n_exp = 0, n_petli = 0;
 	for (;;) {
@@ -426,10 +456,13 @@ static int petla(void)
 			k->nr = 0; __sync_synchronize();
 			for (u32 o = 0; o < SKOK * 3000; o += CZASTKA) { u32 n = SKOK * 3000 - o < CZASTKA ? SKOK * 3000 - o : CZASTKA; if (pam_czytaj(gdzie[(u32)gotowa * NAKLATKE + o / CZASTKA], cel + o, n)) return 1; }
 			if (pasy) wzor(cel, (u32)W->nr + 1, pasy - 1);
-			k->czas = t; k->linie = teraz_linie; k->wzm = teraz_wzm; k->dlugosc = teraz_dl; k->linia_ns = ns_linii; __sync_synchronize();
+			k->czas = t; k->linie = teraz_linie; k->wzm = teraz_wzm; k->dlugosc = teraz_dl; k->linia_ns = ns_linii;
+			if (na_ns(t - af_czas) > (u64)(teraz_dl + teraz_linie) * ns_linii + 12000000ull) af_pewna = af_teraz;
+			k->ostrosc = af_jest ? af_pewna + 1 : 0; __sync_synchronize();
 			k->nr = ++W->nr; __sync_synchronize(); W->najnowszy = s; W->stan = 1; bylo++; kop += teraz() - t; if (teraz() - t > c_kop) c_kop = teraz() - t;
 		}
 		if (W->ust_nr != ust) { ust = W->ust_nr; u64 a = teraz(); if (ekspozycja(W->ust_linie, W->ust_wzm, W->ust_dl)) bledy |= 1u << 30; a = teraz() - a; n_exp++; if (a > c_exp) c_exp = a; }
+		if (W->af_nr != ust_af) { ust_af = W->af_nr; if (af_jest) af_ustaw(W->af_poz); }
 		if (na_ns(t - meldunek) > 10000000000ull) { meldunek = t; printf("  klatek %d, zgubione %u, bledy %x, linia %u ns, ekspozycja %u/%u, wzm %u, kopia %u us, przerwa %u us (sen %u, kopia %u, ekspozycja %u x%u), petli %u\n", bylo, zgub, bledy, ns_linii, teraz_linie, teraz_dl, teraz_wzm, bylo ? (u32)(na_ns(kop) / 1000 / (u32)bylo) : 0, (u32)(na_ns(najdl) / 1000), (u32)(na_ns(c_sen) / 1000), (u32)(na_ns(c_kop) / 1000), (u32)(na_ns(c_exp) / 1000), n_exp, n_petli); najdl = c_sen = c_kop = c_exp = 0; n_exp = n_petli = 0; fflush(0); }
 		{ u64 a = teraz(); drzemka(2000); a = teraz() - a; if (a > c_sen) c_sen = a; }
 	}
@@ -467,7 +500,7 @@ static int klatka(const char *plik)
 		KROK("k7 strumien\n");
 		for (u32 i = 0; i < 3; i++) wr(IFE + 0x2050 + 4 * i, ~0u);
 		wr(IFE + 0x2068, 1); wr(IFE + 0x2208, 3);
-		na_czas(1); w = petla(); na_czas(0); liczniki("koniec strumienia"); W->stan = w ? 2 : 0;
+		af_start(); na_czas(1); w = petla(); na_czas(0); af_stop(); liczniki("koniec strumienia"); W->stan = w ? 2 : 0;
 		goto zeg;
 	}
 	for (int i = 0; i < 4; i++) { usleep(100000); printf("  klatek czujnika %d\n", czytaj(0x1a, 5, 1)); }
@@ -506,7 +539,7 @@ static int id(const char *plik)
 	int wynik = 1, numer = -1, dom = 0;
 	u32 ahb = rd(GCC + 0xb008), xo = rd(GCC + 0xb044), gdsc = 0;
 	stan();
-	if (rd(pin[P_RESET] + 4) & 2 || rd(pin[P_VDIG] + 4) & 2 || zle_io) { printf("piny zajete, nic nie zmieniam\n"); return 1; }
+	if (rd(pin[P_RESET] + 4) & 2 || rd(pin[P_VDIG] + 4) & 2 || rd(pin[P_VAF] + 4) & 2 || zle_io) { printf("piny zajete, nic nie zmieniam\n"); return 1; }
 	for (int i = 0; i < PN; i++) { pin_cfg[i] = rd(pin[i]); pin_io[i] = rd(pin[i] + 4); }
 	KROK("1 piny w dol\n");
 	wyjscie(P_RESET, 0); wyjscie(P_VDIG, 0);
@@ -514,7 +547,7 @@ static int id(const char *plik)
 	if (szyna("ldoa17", 3, o, v)) { printf("  odmowa\n"); goto koniec; }
 	usleep(1000);
 	KROK("3 vdig, vio\n");
-	wyjscie(P_VDIG, 1); usleep(1000); wyjscie(P_VIO, 1); usleep(1000);
+	wyjscie(P_VDIG, 1); usleep(1000); wyjscie(P_VIO, 1); wyjscie(P_VAF, 1); usleep(1000);
 	KROK("4 zegary gcc\n");
 	galaz(GCC + 0xb008, 0); galaz(GCC + 0xb044, 0);
 	gdsc = rd(CC + 0xc1bc);
@@ -543,7 +576,7 @@ koniec:
 		if (gdsc & 1) { wr(CC + 0xc1bc, rd(CC + 0xc1bc) | 1); if (czekaj(CC + 0xc1bc, 1u << 31, 0)) wynik |= 2; }
 	}
 	wr(GCC + 0xb044, xo); wr(GCC + 0xb008, ahb);
-	static const int kol[PN] = { P_MCLK, P_SDA, P_SCL, P_VIO, P_VDIG, P_RESET };
+	static const int kol[PN] = { P_MCLK, P_SDA, P_SCL, P_VAF, P_VIO, P_VDIG, P_RESET };
 	for (int i = 0; i < PN; i++) { int p = kol[i]; wr(pin[p] + 4, pin_io[p] & 2); wr(pin[p], pin_cfg[p]); if (rd(pin[p]) != pin_cfg[p]) { printf("  pin %s nie wrocil\n", pin_n[p]); wynik |= 2; } }
 	/* L17 stays voted at its lowest voltage: its earlier vote cannot be read back */
 	stan(); if (zle_io) { printf("blad dostepu\n"); wynik |= 4; }

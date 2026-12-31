@@ -202,22 +202,23 @@ hook_layout(void)
 	}
 }
 
-enum { CAM_POSITION_FRONT = 1 };
-
 typedef double (*default_zoom_fn)(id, SEL, id, long, bool);
 static default_zoom_fn original_default_zoom;
-static SEL graph_position;
 
 static double
 default_zoom(id self, SEL sel, id graph, long orientation, bool external_storage)
 {
 	double zoom = original_default_zoom(self, sel, graph, orientation, external_storage);
 
-	if (zoom == 2.0 && graph != nil && ((long (*)(id, SEL))objc_msgSend)(graph, graph_position) == CAM_POSITION_FRONT) {
+	/*
+	 * An iPhone with an ultra wide camera counts the zoom from it: it opens at 2, its wide camera's whole picture. Only the
+	 * wide camera is here, so 2 was a real 2x zoom: photographs took the middle quarter of what the preview showed.
+	 */
+	if (zoom == 2.0) {
 		static bool said;
 
 		if (!__atomic_exchange_n(&said, true, __ATOMIC_RELAXED)) {
-			say("hakios: Camera: front camera default zoom 1.00x\n");
+			say("hakios: Camera: default zoom 1.00x\n");
 		}
 		return 1.0;
 	}
@@ -227,23 +228,12 @@ default_zoom(id self, SEL sel, id graph, long orientation, bool external_storage
 static void
 hook_default_zoom(void)
 {
-	char model[32];
-	size_t size = sizeof(model);
-
-	if (sysctlbyname("hw.machine", model, &size, NULL, 0) != 0 ||
-	    (strcmp(model, "iPad12,1") != 0 && strcmp(model, "iPad12,2") != 0)) {
-		return;
-	}
 	Class prefs = objc_getClass("CAMUserPreferences");
-	Class graph = objc_getClass("CAMCaptureGraphConfiguration");
 	SEL zoom = sel_registerName("defaultZoomFactorForGraphConfiguration:captureOrientation:outputToExternalStorage:");
 	Method method = class_getInstanceMethod(prefs, zoom);
 
-	graph_position = sel_registerName("devicePosition");
-	Method position = class_getInstanceMethod(graph, graph_position);
-	if (method == NULL || position == NULL || strcmp(method_getTypeEncoding(method), "d36@0:8@16q24B32") != 0 ||
-	    strcmp(method_getTypeEncoding(position), "q16@0:8") != 0) {
-		say("hakios: Camera: front camera default zoom selectors unavailable\n");
+	if (method == NULL || strcmp(method_getTypeEncoding(method), "d36@0:8@16q24B32") != 0) {
+		say("hakios: Camera: default zoom selector unavailable\n");
 		return;
 	}
 	original_default_zoom = (default_zoom_fn)method_setImplementation(method, (IMP)default_zoom);
@@ -360,6 +350,37 @@ hook_rear_flash(void)
 	say("hakios: Camera: rear flash in CAMCaptureCapabilities (%d hooks)\n", hooked);
 }
 
+/*
+ * No Live Photos: their film wants the microphone and a recorder, which this phone does not have yet. Each photograph
+ * waited 2 s for it, and the first after a start was never given. The app is told so, not the capture service: a format
+ * without "Iris" there broke the photo mode's pipeline.
+ */
+static signed char
+cap_no(id self, SEL sel)
+{
+	(void)self;
+	(void)sel;
+	return 0;
+}
+
+static void
+hook_live_photo(void)
+{
+	static const char *const names[] = { "isBackLivePhotoSupported", "isFrontLivePhotoSupported" };
+	Class caps = objc_getClass("CAMCaptureCapabilities");
+	int hooked = 0;
+
+	for (int i = 0; i < 2; i++) {
+		Method m = caps != Nil ? class_getInstanceMethod(caps, sel_registerName(names[i])) : NULL;
+
+		if (m != NULL) {
+			method_setImplementation(m, (IMP)cap_no);
+			hooked++;
+		}
+	}
+	say("hakios: Camera: no Live Photos (%d of 2)\n", hooked);
+}
+
 __attribute__((constructor))
 static void
 camera_app_init(void)
@@ -373,6 +394,7 @@ camera_app_init(void)
 	}
 	hook_default_zoom();
 	hook_rear_flash();
+	hook_live_photo();
 	if (layer == Nil) {
 		return;
 	}

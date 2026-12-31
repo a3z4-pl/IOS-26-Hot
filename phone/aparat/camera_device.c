@@ -432,6 +432,9 @@ format(const struct fmt *spec, bool binned, double fov, bool nabu_still, bool ip
 #define STILL_POOL_LIMIT 2
 #define HELD    3               /* the moving pictures kept from the pool after they are given (see deliver) */
 
+extern void *_Block_copy(const void *);
+extern void _Block_release(const void *);
+
 struct output {
 	const char *    name;
 	CFDictionaryRef config;                 /* from VideoOutputConfigurations */
@@ -500,7 +503,9 @@ static const struct camera {
 	 * 30 and the High preset), "Video-60" (back) or "Video-30" (front: UHD). None of D22's would match.
 	 */
 	{ false, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", 4.25, 1.8, 1.4, 68.0,
-	  { { 4224, 3168, 60, true, 0, 0, 4032, 3024 }, { 4224, 3168, 30, true, 2304, 1728, 4224, 2376 },
+	  { { 4224, 3168, 60, true, 0, 0, 4032, 3024 }, /* the scaled one is "Photo"'s 30 fps companion as well as the video's: its photographs are 4:3 */
+	    { .width = 4224, .height = 3168, .fps = 30, .sifr = true, .fes_width = 2304, .fes_height = 1728,
+	      .crop_width = 4224, .crop_height = 2376, .high_quality_width = 4032, .high_quality_height = 3024 },
 	    { 4224, 2384, 60, true, 0, 0, 4224, 2376 } }, 0x0503 },       /* N104's DefaultSensorIDs */
 	{ true, "Front Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:1", 2.71, 2.2, 1.0, 70.0,
 	  { { 4032, 3024, 30, true, 0, 0, 4032, 3024 }, { 4032, 3024, 30, true, 2112, 1584, 4032, 2268 },
@@ -870,6 +875,28 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 			out = &s->out[k];
 			if (configs) {
 				CFDictionaryRef config = CFGetTypeID(values[i]) == CFDictionaryGetTypeID() ? CFRetain(values[i]) : NULL;
+				/*
+				 * While the graph runs it sends only what changes ({RetainedBufferCount = 2} once the photo pipeline is up):
+				 * added to what there is. Taken for the whole, it lost the pool, and the first photograph was never given.
+				 */
+				if (config != NULL && out->config != NULL && CFDictionaryGetValue(config, CFSTR("Width")) == NULL) {
+					CFMutableDictionaryRef whole = CFDictionaryCreateMutableCopy(NULL, 0, out->config);
+					CFIndex count = CFDictionaryGetCount(config);
+					const void **ck = calloc((size_t)count + 1, sizeof(void *)), **cv = calloc((size_t)count + 1, sizeof(void *));
+
+					if (whole != NULL && ck != NULL && cv != NULL) {
+						CFDictionaryGetKeysAndValues(config, ck, cv);
+						for (CFIndex c = 0; c < count; c++) {
+							CFDictionarySetValue(whole, ck[c], cv[c]);
+						}
+						CFRelease(config);
+						config = whole;
+					} else if (whole != NULL) {
+						CFRelease(whole);
+					}
+					free(ck);
+					free(cv);
+				}
 				CFTypeRef pool = config != NULL ? CFDictionaryGetValue(config, CFSTR("BufferPool")) : NULL;
 
 				if (out->pool != pool) {
@@ -895,10 +922,12 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 				CFTypeRef h = CFGetTypeID(values[i]) == CFDictionaryGetTypeID() ?
 				    CFDictionaryGetValue(values[i], CFSTR("PixelBufferHandler")) : NULL;
 
+				void *copy = h != NULL ? _Block_copy(h) : NULL;
+
 				if (out->handler != NULL) {
-					CFRelease(out->handler);
+					_Block_release(out->handler);
 				}
-				out->handler = h != NULL ? (void *)CFRetain(h) : NULL;
+				out->handler = copy;    /* (a copy of our own: a block only retained was gone in the middle of a change of mode) */
 			}
 			if (out->trace_updates++ < 12) {
 				say("%s %s: %s updated (configuration=%d, handler=%d, enabled=%d, graph=%d)",
@@ -1462,7 +1491,11 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 	}
 
 	void *pool = objc_autoreleasePoolPush();
-	((pixel_buffer_handler)out->handler)(pb, pts);
+	if (((void **)out->handler)[2] != NULL) {       /* (its code) */
+		((pixel_buffer_handler)out->handler)(pb, pts);
+	} else if (out->refused++ % 30 == 0) {
+		say("%s: the graph's handler %p is gone: the picture is not given", out->name, out->handler);
+	}
 	objc_autoreleasePoolPop(pool);
 	if (!still) {
 		if (out->rate_frames == 0) {
@@ -1554,11 +1587,19 @@ colour_temperature(const struct isp *isp)
  * moves.
  */
 enum { AF_WATCH, AF_STEADY, AF_CLIMB, AF_SWEEP, AF_FINE_SEARCH, AF_SETTLE };
+#ifdef HAKIOS_CAMERA_CEPHEUS	/* AK7374 over 50..500, its peak some 60 wide at half height */
+#define AF_NEAR         50
+#define AF_FAR          500
+#define AF_STEP         160
+#define AF_COARSE       45
+#define AF_FINE         20
+#else
 #define AF_NEAR         16              /* (off the stop at 0) */
 #define AF_FAR          768             /* (its module file's actuator region goes to 700; near 1023 the PM8008i's LDO5 said over-current) */
 #define AF_STEP         96
 #define AF_COARSE       96
 #define AF_FINE         48
+#endif
 
 struct af {
 	int             state;
@@ -1736,14 +1777,14 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 		af->state = AF_CLIMB;
 		af->best = af->start = af->at;
 		af->best_sharpness = sharpness;
-		af->way = af->at + AF_STEP > af->limit ? -1 : 1;
+		af->way = af->at + AF_COARSE > af->limit ? -1 : 1;
 		af->turned = false;
 		af->worse = 0;
 		af->steps = 0;
-		af_go(device, af, (uint32_t)((int)af->at + af->way * AF_STEP));
+		af_go(device, af, (uint32_t)((int)af->at + af->way * AF_COARSE));
 		return;
 	case AF_CLIMB: {
-		int next = (int)af->at + af->way * AF_STEP;
+		int next = (int)af->at + af->way * AF_COARSE;
 		bool end = next < AF_NEAR || next > (int)af->limit;
 
 		if (sharpness > af->best_sharpness * 1.02f) {
@@ -1757,7 +1798,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 			af_go(device, af, (uint32_t)next);
 			return;
 		}
-		next = (int)af->best - af->way * AF_STEP;
+		next = (int)af->best - af->way * AF_COARSE;
 		if (!af->turned && af->best == af->start && next >= AF_NEAR && next <= (int)af->limit) {
 			af->turned = true;
 			af->way = -af->way;
@@ -1826,7 +1867,11 @@ load_tuning(struct isp *isp, const struct hakios_camera_frame *f)
 	for (size_t i = 0; i < sizeof(f->chip) && f->chip[i] != '\0'; i++) {
 		chip[i] = (char)tolower((unsigned char)f->chip[i]);
 	}
+#ifdef HAKIOS_CAMERA_CEPHEUS
+	snprintf(path, sizeof(path), "/private/var/local/camera-%s.isp", chip);	/* aparat/strojenie.py's; vendor data, only on the phone */
+#else
 	snprintf(path, sizeof(path), "/hakios/fw/camera-%s.isp", chip);
+#endif
 	if (isp_load_tuning(isp, path)) {
 		say("the %s's colour tuning from %s: %u colour matrices' lights, %u lens shadings'", f->chip, path,
 		    isp->tuning->ccm.lights, isp->tuning->lsc.lights);
@@ -1944,7 +1989,7 @@ worker(void *context)
 		cct = cct < 0 ? colour_temperature(&isp) : cct * 0.97f + colour_temperature(&isp) * 0.03f;
 		isp_tune(&isp, lux, cct);
 		isp.zoom_asked = s->zoom;
-		isp.zoom = s->zoom > 2 ? s->zoom / 2 : 1;
+		isp.zoom = s->zoom;
 		isp.turned = f->upside_down;
 		if (!full) {
 			if (af_searching(&af)) {
@@ -2312,7 +2357,7 @@ stream_finalize(CMBaseObjectRef o)
 			CFRelease(s->out[i].config);
 		}
 		if (s->out[i].handler) {
-			CFRelease(s->out[i].handler);
+			_Block_release(s->out[i].handler);
 		}
 	}
 	if (s->formats) {

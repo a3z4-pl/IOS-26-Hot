@@ -394,6 +394,11 @@ gnr_render(id self, __unused SEL selector, void *sample_buffer, __unused id inpu
 }
 
 static void
+no_ub_prewarm(__unused id self, __unused SEL selector, __unused id settings, __unused id resources, __unused id input)
+{
+}
+
+static void
 passed_by(const char *class_name)
 {
 	Class cls = objc_getClass(class_name);
@@ -732,6 +737,12 @@ camera_init(void)
 	}
 	passed_by("BWVideoDefringingNode");
 	/*
+	 * 26.5.2 keeps the fusion scheme elsewhere (no method to replace above): the photograph went to BWUBNode, whose
+	 * processors want the iPhone's ISP (-16808 for every photograph). One frame has nothing to be fused with: passed by.
+	 */
+	passed_by("BWUBNode");
+	replace("BWUBNode", "handleStillImagePrewarmWithSettings:resourceConfig:forInput:", "v@:@@@", (IMP)no_ub_prewarm, NULL);
+	/*
 	 * The preview stitcher joins the wide preview with the ultra wide one. There is one camera here,
 	 * and its Core Image kernels (compiled by our Metal compiler) output zeros: every preview frame
 	 * was black. The wide camera's buffer is passed on as it is; the Preview Scaler after it scales it
@@ -876,9 +887,38 @@ typedef void (*rotation_fn)(id, SEL, int);
 static rotation_fn original_stitcher_rotation;
 static int stitcher_rotation = -1;
 
+/* the frame the app asked for: the stitcher keeps it although it is passed by (see podglad.c) */
+extern id objc_storeWeak(id *, id), objc_loadWeakRetained(id *);
+extern void objc_release(id);
+void preview_frame_hook(void (*log)(const char *, ...), int (*frame)(double *, double *));
+static id stitcher;
+static int preview_degrees;
+
+static int
+preview_frame(double *aspect, double *centre)
+{
+	id self = objc_loadWeakRetained(&stitcher);
+
+	if (self == nil) {
+		return 0;
+	}
+	Ivar a = class_getInstanceVariable(object_getClass(self), "_primaryCameraAspectRatio");
+	Ivar c = class_getInstanceVariable(object_getClass(self), "_primaryCaptureRectCenter");
+
+	if (a != NULL) {
+		*aspect = *(double *)((char *)self + ivar_getOffset(a));
+	}
+	if (c != NULL) {
+		*centre = *(double *)((char *)self + ivar_getOffset(c));
+	}
+	objc_release(self);
+	return __atomic_load_n(&preview_degrees, __ATOMIC_RELAXED);
+}
+
 static void
 stitcher_set_rotation(id self, SEL sel, int degrees)
 {
+	objc_storeWeak(&stitcher, self);
 	__atomic_store_n(&stitcher_rotation, degrees, __ATOMIC_RELAXED);
 	original_stitcher_rotation(self, sel, degrees);
 }
@@ -899,6 +939,7 @@ set_crop_mode(id self, SEL sel, int mode)
 		int degrees = rot >= 0 ? rot : 90;
 
 		if (class_respondsToSelector(object_getClass(self), rotate)) {
+			__atomic_store_n(&preview_degrees, degrees, __ATOMIC_RELAXED);
 			((void (*)(id, SEL, int))objc_msgSend)(self, rotate, degrees);
 			say("hakios: cameracaptured: the Preview Scaler turns the camera's buffer by %d degrees (the stitcher's, which is "
 			    "passed by%s)\n", degrees, rot >= 0 ? "" : "; none given yet: 90");
@@ -912,6 +953,8 @@ static void
 preview_path(void)
 {
 	IMP crop, rotation;
+
+	preview_frame_hook(say, preview_frame);
 
 	if (replace("BWPreviewStitcherNode", "setRotationDegrees:", "v@:i", (IMP)stitcher_set_rotation, &rotation)) {
 		original_stitcher_rotation = (rotation_fn)rotation;

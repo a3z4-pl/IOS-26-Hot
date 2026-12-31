@@ -67,7 +67,7 @@ struct isp {
 	bool            turned;         /* the picture turned half round (a sensor mounted the other way up) */
 	float           ccm[3][3];      /* the colour matrix, camera RGB (white balanced) to linear sRGB; rows sum to 1 */
 	struct isp_lsc  lsc;
-	float           zoom_asked;     /* the graph's ZoomFactor, which counts from the ultra wide: 2 is this camera's whole picture */
+	float           zoom_asked;     /* the ZoomFactor the graph asked for */
 	bool            fast;           /* whole numbers where they do (fast_nv12) */
 	uint8_t         gamma[4096];    /* linear (959 above black is 3836) to 8 bits, the tone curve */
 	float           saturation;

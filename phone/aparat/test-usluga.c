@@ -23,6 +23,7 @@ static void brama(u32 a) {
 	if (a >= CSID && a < CSID + 0x1000 && !(i && wl(CC + 0xb04c))) zawis("csid", a);
 	if (a >= IFE && a < IFE + 0x4000 && !(i && wl(CC + 0xb028))) zawis("ife", a);
 }
+static u32 sid, ost, SIL = 0x74;
 static int psuj(void) { return ++licznik == zepsute; }
 static u32 stary, nowy, nowszy, kl; static int opozn = 1;	/* adres działa klatkę po potwierdzeniu (jak na telefonie) albo od razu */ static u64 zegar = 1; u64 teraz(void) { return zegar += 1500000; }
 struct ap_wspolna *wspolna(void) { return calloc(1, AP_ROZMIAR); }
@@ -56,10 +57,10 @@ void wr(u32 a, u32 v) {
 	if (a == CC + 0x38 || a == CC + 0x4038) { *p = v; u32 *m = r(a - 0x38); if (v && !psuj()) *m |= 1u << 31; if (!v) *m &= 0x7fffffff; return; }
 	if (a == CCI + 0xc08) { *r(CCI + 0xc0c) = 0; return; }
 	if (a == CCI + 4 && v == 1) { *r(CCI + 0xc0c) = psuj() ? 0 : 0x1000000; return; }
-	if (a == CCI + 0x310 + QOFF) return;
-	if (a == CCI + 0x310 + 0x200) { slowa += (v & 15) == 9; return; }
+	if (a == CCI + 0x310 + QOFF) { if ((v & 15) == 1) sid = v >> 4 & 127; return; }
+	if (a == CCI + 0x310 + 0x200) { if ((v & 15) == 1) sid = v >> 4 & 127; if (sid == 0x72 && (v & 15) == 9) ost = (v >> 16 & 255) << 8 | v >> 24; if (sid == 0x74 && (v & 15) == 9 && !(v >> 8 & 255)) ost = ((v >> 16 & 255) << 8 | v >> 24) >> 6; slowa += (v & 15) == 9; return; }
 	if (a == CCI + 8) { int ok = (*r(pin[P_RESET] + 4) & 2) && (*r(pin[P_VDIG] + 4) & 2) && (*r(pin[P_VIO] + 4) & 2) && wl(CC + 0x503c) && *r(pin[P_MCLK]) == 4 && !psuj();
-		if (v == 4) wyslane = slowa; *r(CCI + 0xc0c) = !ok ? 0x2000 : v == 8 ? 0x1000 : 0x10000; *r(CCI + 0x21c) = ok; fifo = 0x00860534; return; }
+		if (sid != 0x1a && (sid != SIL || !(*r(pin[P_VAF] + 4) & 2))) ok = 0; if (v == 4) wyslane = slowa; *r(CCI + 0xc0c) = !ok ? 0x2000 : v == 8 ? 0x1000 : 0x10000; *r(CCI + 0x21c) = ok; fifo = sid != 0x1a ? sid * 2 : 0x00860534; return; }
 	if (a == CSID + 0x10) { *r(CSID + 0x70) = !psuj(); return; }
 	if (a == CSID + 0x78) { *r(CSID + 0x70) = 0; return; }
 	if (a == IFE + 0x18) { *r(IFE + 0x6c) = psuj() ? 0 : 1u << 31; return; }
@@ -72,7 +73,7 @@ u64 alokuj(u64 n, u64 al) { if (psuj() || n > CZASTKA * 2) return 0; for (int i 
 void zwolnij(u64 pa) { if (!pa) return; if (*r(CC + 0xb004) >> 31) zawis("zwolnienie przy zasilonym ife", 0); for (int i = 0; i < 128; i++) if (przydz[i] == pa) { przydz[i] = 0; return; } zawis("zle zwolnienie", 0); }
 int pam_pisz(u64 pa, const void *b, u32 n) { if (!przydz[(pa - BAZA) / BLOK]) zawis("zapis poza", 0); memcpy(mem + pa - BAZA, b, n); return 0; }
 int pam_czytaj(u64 pa, void *b, u32 n) { if (!przydz[(pa - BAZA) / BLOK]) zawis("odczyt poza", 0); memcpy(b, mem + pa - BAZA, n); return 0; }
-int main(int c, char **v) { zepsute = c > 2 ? atoi(v[2]) : 0; if (c > 3) opozn = atoi(v[3]); mem = calloc(128, BLOK);
+int main(int c, char **v) { zepsute = c > 2 ? atoi(v[2]) : 0; if (c > 3) opozn = atoi(v[3]); if (c > 4) SIL = strtol(v[4], 0, 16); mem = calloc(128, BLOK);
 	for (int i = 0; i < PN; i++) *r(pin[i]) = 1; *r(CC + 0xc1bc) = 0x22f001; *r(CC + 0xb004) = 0x22f001; *r(GCC + 0xb008) = 0x80000003; *r(GCC + 0xb044) = *r(GCC + 0xb030) = *r(GCC + 0xb034) = 0x80000000;
 	for (u32 i = 0; i < 7; i++) *r(CC + k_br[i]) = 0x80000000;
 	*r(SMMU + 0x800) = 0x80000000u | 0x1400; *r(SMMU + 0x804) = 0x80000000u | 0x1880; *r(SMMU + 0xc04) = 1;
@@ -81,4 +82,5 @@ int main(int c, char **v) { zepsute = c > 2 ? atoi(v[2]) : 0; if (c > 3) opozn =
 	if ((*r(CC + 0xc1bc) | *r(CC + 0xb004)) >> 31) zle |= 2; if (wl(GCC + 0xb030) || wl(GCC + 0xb034) || *r(GCC + 0xb008) != 0x80000003) zle |= 4;
 	if (*r(CC) >> 31 || *r(CC + 0x4000) >> 31) zle |= 8; if (*r(SMMU + 0x808)) zle |= 16; if (!S || !S->magia) { for (int i = 0; i < 128; i++) if (przydz[i]) zle |= 32; } else { u64 ile = 0; for (int i = 0; i < 128; i++) ile += przydz[i] != 0; if (!przydz[(S->tablice - BAZA) / BLOK] || ile < 2) zle |= 32; for (int i = 0; i < CZASTEK; i++) if (!przydz[(S->gdzie[i] - BAZA) / BLOK]) zle |= 32; }
 	if (W && W->nr) { u32 s = W->najnowszy; unsigned char *d = (unsigned char *)W + AP_DANE + s * AP_SLOT; int ok = W->kl[s].nr == W->nr && (kl - d[0] & 255) <= 2; for (u32 i = 4; i < SKOK * 3000; i++) if (d[i] != i / 1000 % 80) { ok = 0; break; } printf("wspolna: nr %u, tresc %s\n", (u32)W->nr, ok ? "dobra" : "ZLA"); if (!ok) for (u32 i = 4, z = 0; i < SKOK * 3000 && z < 5; i++) if (d[i] != i / 1000 % 80) { printf("  %u: %u zamiast %u, kl %u kl.nr %u\n", i, d[i], i / 1000 % 80, kl, (u32)W->kl[s].nr); z++; } }
+	if (W) printf("obiektyw na koncu %u, klatka zgłasza %d\n", ost, (int)W->kl[W->najnowszy].ostrosc - 1);
 	printf("AWARIA %d (miejsc %d): wynik %d, zapisow %d, sprzatanie %x\n", zepsute, licznik, w, slowa, zle); return 0; }

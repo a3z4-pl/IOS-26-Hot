@@ -468,6 +468,7 @@ isp_set_ccm(struct isp *isp, const float m[9])
  */
 struct pipe {
 	float           m[3][3];
+	float           top[3];         /* each colour where the first of them clips, white balanced: beyond it a burnt window was pink */
 	bool            identity;
 };
 
@@ -484,6 +485,12 @@ pipe_init(const struct isp *isp, struct pipe *p)
 				m[c][j] += ((1 - s) * luma[k] + (c == k ? s : 0)) * isp->ccm[k][j];
 			}
 		}
+	}
+	float least = isp->wb[0] < isp->wb[1] ? isp->wb[0] : isp->wb[1];
+
+	least = isp->wb[2] < least ? isp->wb[2] : least;
+	for (int j = 0; j < 3; j++) {
+		p->top[j] = isp->wb[j] > 0 ? WHITE * least / isp->wb[j] : WHITE;
 	}
 	p->identity = true;
 	for (int c = 0; c < 3; c++) {
@@ -511,6 +518,9 @@ pixel(const struct isp *isp, const struct pipe *p, float r, float g, float b, ui
 		rgb[2] = curve(isp, b * p->m[2][2]);
 		return;
 	}
+	r = r > p->top[0] ? p->top[0] : r;
+	g = g > p->top[1] ? p->top[1] : g;
+	b = b > p->top[2] ? p->top[2] : b;
 	rgb[0] = curve(isp, p->m[0][0] * r + p->m[0][1] * g + p->m[0][2] * b);
 	rgb[1] = curve(isp, p->m[1][0] * r + p->m[1][1] * g + p->m[1][2] * b);
 	rgb[2] = curve(isp, p->m[2][0] * r + p->m[2][1] * g + p->m[2][2] * b);

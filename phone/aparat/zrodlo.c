@@ -26,7 +26,7 @@ long cam_read(int h, void *cel, size_t ile)
 		uint32_t s = W->najnowszy; struct ap_klatka k = *(struct ap_klatka *)&W->kl[s < AP_SLOTY ? s : 0]; __sync_synchronize();
 		if (s < AP_SLOTY && k.nr > dany) {
 			struct hakios_camera_frame *g = cel;
-			*g = (struct hakios_camera_frame){ sizeof(*g), 4000, 3000, 5008, 0, 64, k.nr, k.czas, k.linie, k.linia_ns, k.wzm, 256, 4096, k.dlugosc, W->dl_min, W->dl_min * 5 / 4, 48, 1, HAKIOS_CAMERA_NO_FOCUS, 1, HAKIOS_CAMERA_NONE, 0, "IMX586" };
+			*g = (struct hakios_camera_frame){ sizeof(*g), 4000, 3000, 5008, 0, 64, k.nr, k.czas, k.linie, k.linia_ns, k.wzm, 256, 4096, k.dlugosc, W->dl_min, W->dl_min * 5 / 4, 48, 1, k.ostrosc ? k.ostrosc - 1 : HAKIOS_CAMERA_NO_FOCUS, 1, HAKIOS_CAMERA_NONE, 0, "IMX586" };
 			if (ile <= sizeof(*g)) return sizeof(*g);
 			if (dl > ile - sizeof(*g)) dl = ile - sizeof(*g);
 			memcpy(g + 1, (const char *)W + AP_DANE + s * AP_SLOT, dl); __sync_synchronize();
@@ -41,5 +41,6 @@ long cam_write(int h, const void *co, size_t ile)
 {
 	const struct hakios_camera_command *c = co; (void)h;
 	if (c->command == HAKIOS_CAMERA_EXPOSURE) { W->ust_linie = c->a; W->ust_wzm = c->b; W->ust_dl = c->c; __sync_synchronize(); W->ust_nr++; return (long)ile; }
+	if (c->command == HAKIOS_CAMERA_FOCUS) { W->af_poz = c->a; __sync_synchronize(); W->af_nr++; return (long)ile; }
 	errno = ENOTSUP; return -1;
 }
