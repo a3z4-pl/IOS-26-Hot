@@ -83,7 +83,7 @@ struct isp {
 	bool            stable;         /* not changed for a few frames */
 	double          held_light;
 	float           held_bias;
-	uint32_t        asked_frames;   /* seen since, without it */
+	bool            settled;        /* the exposure is right, for now */
 	uint32_t        max_frame_lines;        /* the longest frame AE may ask for (0: twice the shortest) */
 	struct isp_tuning *tuning;              /* isp_load_tuning()'s, or none */
 };

@@ -28,6 +28,19 @@ long cam_read(int h, void *cel, size_t ile)
 			struct hakios_camera_frame *g = cel;
 			*g = (struct hakios_camera_frame){ sizeof(*g), 4000, 3000, 5008, 0, 64, k.nr, k.czas, k.linie, k.linia_ns, k.wzm, 256, 4096, k.dlugosc, W->dl_min, W->dl_min * 5 / 4, 48, 1, k.ostrosc ? k.ostrosc - 1 : HAKIOS_CAMERA_NO_FOCUS, 1, HAKIOS_CAMERA_NONE, 0, "IMX586" };
 			if (ile <= sizeof(*g)) return sizeof(*g);
+			/*
+			 * The service labels a frame with the exposure last written. The sensor has it in its picture three frames later (measured
+			 * at a window: brightness over the label of three frames before is constant to 1 %). Taken at its word the exposure
+			 * was corrected over and over for what was already on its way, and swung from black to white twice a second.
+			 */
+			static struct { uint64_t nr; uint32_t linie, wzm; } hist[8]; static unsigned hn;
+			hist[hn++ & 7].nr = k.nr; hist[(hn - 1) & 7].linie = k.linie; hist[(hn - 1) & 7].wzm = k.wzm;
+			for (unsigned i = 1; i <= 8 && i <= hn; i++) {
+				unsigned q = (hn - i) & 7;
+				if (hist[q].nr > k.nr) break;
+				g->exposure_lines = hist[q].linie; g->gain = hist[q].wzm;
+				if (hist[q].nr + 3 <= k.nr) break;
+			}
 			if (dl > ile - sizeof(*g)) dl = ile - sizeof(*g);
 			memcpy(g + 1, (const char *)W + AP_DANE + s * AP_SLOT, dl); __sync_synchronize();
 			if (*(volatile unsigned long long *)&W->kl[s].nr != k.nr) continue;	/* overtaken while copying */

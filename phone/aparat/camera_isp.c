@@ -311,10 +311,16 @@ isp_ae_pending(const struct isp *isp, const struct hakios_camera_frame *f)
 bool
 isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *s, struct hakios_camera_command *c)
 {
-	double now = (double)f->exposure_lines * f->gain / f->gain_unity * isp->digital, ratio, want;
+	/*
+	 * The light the sensor gathered for this frame (f's exposure is the frame's own, which is some frames behind what was asked
+	 * for last), and from it the light that would be right. What is asked for goes a part of the way there from what was
+	 * asked for before, every frame: the answer's delay is not in the loop, so it cannot swing.
+	 */
 	const bool spot = isp->spot && s->spot >= 0;
-	double target = 0.17 * WHITE * isp->bias, green = (spot ? s->spot : s->mean[1]) * isp->digital, mean = green > 0.5 ? green : 0.5;
-	double bright = s->bright * isp->digital;
+	double light = (double)f->exposure_lines * f->gain / f->gain_unity, want, ratio;
+	double target = 0.17 * WHITE * isp->bias, green = spot ? s->spot : s->mean[1], bright = s->bright;
+	double most = 0.9 * WHITE * (isp->bias > 1 ? isp->bias : 1);
+	double before = isp->asked ? (double)isp->asked_lines * isp->asked_gain / f->gain_unity * isp->digital : light;
 	uint32_t fast = f->frame_lines_min - f->margin, longest = isp->max_frame_lines ? isp->max_frame_lines : 2 * f->frame_lines_min;
 	uint32_t minimum = strcmp(f->chip, "OV8856") == 0 ? 6 : 4;
 	uint32_t lines, gain, frame_lines = 0;
@@ -324,38 +330,33 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 	}
 	/* (the slider may go beyond, at the price of noise: at its limits in the dark it did nothing) */
 	double digital = 1, digital_most = 4 * (isp->bias < 1 ? 1 : isp->bias > 4 ? 4 : isp->bias);
+	double furthest = (double)(longest - f->margin) * (f->gain_max >= f->gain_unity ? (double)f->gain_max / f->gain_unity : 16) * digital_most;
 
-	if (isp_ae_pending(isp, f) && ++isp->asked_frames < 20) {
-		return false;                   /* (the last change not in the frames yet) */
-	}
-	isp->asked_frames = 0;
-	/* (the measured levels are the sensor's: digital gain is applied to the picture only) */
-	ratio = target / mean;
-	double most = 0.9 * WHITE * (isp->bias > 1 ? isp->bias : 1);
-
-	if (!spot && bright * ratio > most && bright > 0) {
-		ratio = most / bright > target / mean * 0.5 ? most / bright : target / mean * 0.5;
-	}
-	ratio = ratio < 0.25 ? 0.25 : ratio > 4 ? 4 : ratio;
-	/* kept as it is, but for the slider */
 	if (isp->locked) {
+		/* kept as it is, but for the slider */
 		if (!isp->held) {
 			isp->held = true;
-			isp->held_light = now;
+			isp->held_light = before;
 			isp->held_bias = isp->bias;
 		}
-		ratio = isp->held_light * isp->bias / isp->held_bias / now;
-		if (ratio > 0.97 && ratio < 1.03) {
-			return false;
-		}
-		want = now * ratio;
+		want = isp->held_light * isp->bias / isp->held_bias;
 	} else {
 		isp->held = false;
-		if (ratio > 0.94 && ratio < 1.06) {
-			return false;
+		ratio = target / (green > 0.5 ? green : 0.5);
+		if (!spot && bright * ratio > most && bright > 0) {
+			ratio = most / bright > ratio * 0.5 ? most / bright : ratio * 0.5;
 		}
-		want = now * pow(ratio, 0.7);
+		want = light * (ratio < 0.125 ? 0.125 : ratio > 8 ? 8 : ratio);
 	}
+	want = want > furthest ? furthest : want < minimum ? minimum : want;
+	ratio = want / before;
+	/* (once right it is left alone until it is a good step off) */
+	if (fabs(ratio - 1) < (isp->settled ? 0.09 : 0.03)) {
+		isp->settled = true;
+		return false;
+	}
+	isp->settled = false;
+	want = before * pow(ratio, isp->locked ? 1 : 0.3);
 	if (want <= fast) {
 		lines = want < minimum ? minimum : (uint32_t)want;
 		gain = f->gain_unity;
@@ -374,6 +375,16 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 			g = (double)f->gain_max / f->gain_unity;
 		}
 		gain = (uint32_t)(g * f->gain_unity);
+	}
+	/* whole periods of the mains' light (100 a second), or lamps are bands and a flicker */
+	double period = f->line_ns ? 1e7 / f->line_ns : 0;
+
+	if (period > 1 && lines >= period && digital == 1) {
+		uint32_t whole = (uint32_t)((uint32_t)(lines / period + 0.002) * period + 0.5);
+
+		gain = (uint32_t)(gain * (double)lines / whole + 0.5);
+		lines = whole;
+		frame_lines = lines + f->margin > f->frame_lines_min ? lines + f->margin : 0;
 	}
 	if (f->gain_max >= f->gain_unity && gain > f->gain_max) {
 		digital *= (double)gain / f->gain_max;
