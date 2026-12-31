@@ -1,3 +1,6 @@
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include "apple.h"
 #include "kamera.h"
 #include "camera_isp.h"
@@ -13,6 +16,7 @@ isp_init(struct isp *isp)
 	memset(isp, 0, sizeof(*isp));
 	isp->wb[0] = isp->wb[1] = isp->wb[2] = 1;
 	isp->digital = 1;
+	isp->bias = 1;
 	isp->zoom = 1;
 	isp->saturation = 1.2f;
 	isp->fast = true;
@@ -189,17 +193,24 @@ void
 isp_measure(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, struct isp_stats *s)
 {
 	uint32_t cells_w = f->width / 2, cells_h = f->height / 2;
-	double sum[3] = { 0, 0, 0 }, grey[2] = { 0, 0 }, neutral[2] = { 0, 0 };
+	double spot = 0, sum[3] = { 0, 0, 0 }, grey[2] = { 0, 0 }, neutral[2] = { 0, 0 };
 	float gains[3] = { 1, 1, 1 };
 	int r, b;
+	uint32_t spot_cells = 0, wx0 = 0, wx1 = 0, wy0 = 0, wy1 = 0;
 
+	if (isp != NULL && isp->spot) {
+		wx0 = (uint32_t)(isp->window[0] * cells_w);
+		wx1 = (uint32_t)(isp->window[2] * cells_w);
+		wy0 = (uint32_t)(isp->window[1] * cells_h);
+		wy1 = (uint32_t)(isp->window[3] * cells_h);
+	}
 	memset(s, 0, sizeof(*s));
 	cell_places(f->bayer, &r, &b);
-	for (uint32_t cy = 0; cy < cells_h; cy += 4) {
+	for (uint32_t cy = 0; cy < cells_h; cy += 8) {
 		const uint8_t *top = raw + (size_t)cy * 2 * f->stride;
 		float v_pos = cells_h > 1 ? (float)cy / (cells_h - 1) : 0;
 
-		for (uint32_t cx = 0; cx < cells_w; cx += 4) {
+		for (uint32_t cx = 0; cx < cells_w; cx += 8) {
 			int v[4], g = 0, top_v = 0;
 
 			cell(top, f->stride, cx, (int)f->black, v);
@@ -210,6 +221,10 @@ isp_measure(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 			g /= 2;
 			sum[0] += v[r];
 			sum[1] += g;
+			if (cx >= wx0 && cx < wx1 && cy >= wy0 && cy < wy1) {
+				spot += g;
+				spot_cells++;
+			}
 			sum[2] += v[b];
 			/*
 			 * The white balance leaves out a cell with a colour near white -- a lamp, a screen:
@@ -258,6 +273,7 @@ isp_measure(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 			s->cells++;
 		}
 	}
+	s->spot = spot_cells ? spot / spot_cells : -1;
 	for (int c = 0; c < 3; c++) {
 		s->mean[c] = s->cells ? sum[c] / s->cells : 0;
 	}
@@ -275,6 +291,19 @@ isp_measure(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 }
 
 /*
+ * Whether the exposure asked for is still to come. The sensor has steps of its own (the IMX586's gain is 1024/n: 3092 asked is
+ * 3084 given): held to the number, the exposure stopped for good at the first gain that was not one of its.
+ */
+bool
+isp_ae_pending(const struct isp *isp, const struct hakios_camera_frame *f)
+{
+	uint32_t gain = f->gain > isp->asked_gain ? f->gain - isp->asked_gain : isp->asked_gain - f->gain;
+	uint32_t lines = f->exposure_lines > isp->asked_lines ? f->exposure_lines - isp->asked_lines : isp->asked_lines - f->exposure_lines;
+
+	return isp->asked && (gain * 50 > isp->asked_gain || lines > 2);
+}
+
+/*
  * Green's mean towards 17 % of white, unless that would put 1 % of the picture into white. The
  * exposure, longest first: the frame's lines at the shortest frame, then gain to 16x, then frames up
  * to max_frame_lines, then gain to the most; beyond that, digital gain (up to 4x).
@@ -283,7 +312,8 @@ bool
 isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *s, struct hakios_camera_command *c)
 {
 	double now = (double)f->exposure_lines * f->gain / f->gain_unity * isp->digital, ratio, want;
-	double target = 0.17 * WHITE, mean = s->mean[1] * isp->digital > 0.5 ? s->mean[1] * isp->digital : 0.5;
+	const bool spot = isp->spot && s->spot >= 0;
+	double target = 0.17 * WHITE * isp->bias, green = (spot ? s->spot : s->mean[1]) * isp->digital, mean = green > 0.5 ? green : 0.5;
 	double bright = s->bright * isp->digital;
 	uint32_t fast = f->frame_lines_min - f->margin, longest = isp->max_frame_lines ? isp->max_frame_lines : 2 * f->frame_lines_min;
 	uint32_t minimum = strcmp(f->chip, "OV8856") == 0 ? 6 : 4;
@@ -292,21 +322,40 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 	if (f->frame_lines_max >= f->frame_lines_min && longest > f->frame_lines_max) {
 		longest = f->frame_lines_max;
 	}
-	double digital = 1;
+	/* (the slider may go beyond, at the price of noise: at its limits in the dark it did nothing) */
+	double digital = 1, digital_most = 4 * (isp->bias < 1 ? 1 : isp->bias > 4 ? 4 : isp->bias);
 
-	if (isp->asked && (f->exposure_lines != isp->asked_lines || f->gain != isp->asked_gain)) {
+	if (isp_ae_pending(isp, f) && ++isp->asked_frames < 20) {
 		return false;                   /* (the last change not in the frames yet) */
 	}
+	isp->asked_frames = 0;
 	/* (the measured levels are the sensor's: digital gain is applied to the picture only) */
 	ratio = target / mean;
-	if (bright * ratio > 0.9 * WHITE && bright > 0) {
-		ratio = 0.9 * WHITE / bright > target / mean * 0.5 ? 0.9 * WHITE / bright : target / mean * 0.5;
+	double most = 0.9 * WHITE * (isp->bias > 1 ? isp->bias : 1);
+
+	if (!spot && bright * ratio > most && bright > 0) {
+		ratio = most / bright > target / mean * 0.5 ? most / bright : target / mean * 0.5;
 	}
 	ratio = ratio < 0.25 ? 0.25 : ratio > 4 ? 4 : ratio;
-	if (ratio > 0.94 && ratio < 1.06) {
-		return false;
+	/* kept as it is, but for the slider */
+	if (isp->locked) {
+		if (!isp->held) {
+			isp->held = true;
+			isp->held_light = now;
+			isp->held_bias = isp->bias;
+		}
+		ratio = isp->held_light * isp->bias / isp->held_bias / now;
+		if (ratio > 0.97 && ratio < 1.03) {
+			return false;
+		}
+		want = now * ratio;
+	} else {
+		isp->held = false;
+		if (ratio > 0.94 && ratio < 1.06) {
+			return false;
+		}
+		want = now * pow(ratio, 0.7);
 	}
-	want = now * pow(ratio, 0.7);
 	if (want <= fast) {
 		lines = want < minimum ? minimum : (uint32_t)want;
 		gain = f->gain_unity;
@@ -321,15 +370,18 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 
 		if (g > (double)f->gain_max / f->gain_unity) {
 			digital = g / ((double)f->gain_max / f->gain_unity);
-			digital = digital > 4 ? 4 : digital;
+			digital = digital > digital_most ? digital_most : digital;
 			g = (double)f->gain_max / f->gain_unity;
 		}
 		gain = (uint32_t)(g * f->gain_unity);
 	}
 	if (f->gain_max >= f->gain_unity && gain > f->gain_max) {
 		digital *= (double)gain / f->gain_max;
-		digital = digital > 4 ? 4 : digital;
+		digital = digital > digital_most ? digital_most : digital;
 		gain = f->gain_max;
+	}
+	if (isp->asked && lines == isp->asked_lines && gain == isp->asked_gain && fabs(digital - isp->digital) < 0.01 * isp->digital) {
+		return false;                   /* (as far as it goes: in the dark the same was asked every frame) */
 	}
 	isp->digital = (float)digital;
 	isp->asked_lines = lines;
@@ -662,9 +714,37 @@ nv12_pair(const uint8_t *rgb0, const uint8_t *rgb1, uint32_t width, uint8_t *y0,
 	}
 }
 
+/* a line's values as whole numbers, from cell `first' (a multiple of 8) to `last': four pixels in five bytes */
+static void
+unpack_cells(const uint8_t *line, uint32_t first, uint32_t last, uint16_t *out)
+{
+	const uint8_t *in = line + (size_t)first / 2 * 5;
+	uint32_t x = 2 * first, end = 2 * last + 2;
+
+#if defined(__aarch64__)
+	/* eight pixels from ten bytes: the high eight bits, then each one's two low bits brought down */
+	const uint8x16_t high = { 0, 255, 1, 255, 2, 255, 3, 255, 5, 255, 6, 255, 7, 255, 8, 255 };
+	const uint8x16_t low = { 4, 255, 4, 255, 4, 255, 4, 255, 9, 255, 9, 255, 9, 255, 9, 255 };
+	const int16x8_t down = { 0, -2, -4, -6, 0, -2, -4, -6 };
+
+	for (; x + 16 <= end; x += 8, in += 10) {       /* (stops short: sixteen bytes are read for ten) */
+		uint8x16_t v = vld1q_u8(in);
+		uint16x8_t h = vshlq_n_u16(vreinterpretq_u16_u8(vqtbl1q_u8(v, high)), 2);
+		uint16x8_t l = vandq_u16(vshlq_u16(vreinterpretq_u16_u8(vqtbl1q_u8(v, low)), down), vdupq_n_u16(3));
+
+		vst1q_u16(out + x, vorrq_u16(h, l));
+	}
+#endif
+	for (; x < end; x += 4, in += 5) {
+		for (int i = 0; i < 4; i++) {
+			out[x + i] = (uint16_t)(in[i] << 2 | (in[4] >> (2 * i) & 3));
+		}
+	}
+}
+
 /*
- * isp_render_nv12 where no pixel is magnified and there is no lens shading (every preview frame here), the same picture in whole
- * numbers: raw to the tone curve's steps in 1/4096ths, then straight to Y, Cb and Cr.
+ * isp_render_nv12 where no pixel is magnified (every preview frame here), the same picture in whole numbers: raw, the lens
+ * shading's gains in 1/4096ths (one line of them for two of the picture), to the tone curve's steps, then straight to Y, Cb and Cr.
  */
 static void
 fast_nv12(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint8_t *y, size_t y_stride, uint8_t *uv,
@@ -674,14 +754,15 @@ fast_nv12(const struct isp *isp, const struct hakios_camera_frame *f, const uint
 	static const int32_t video[9] = { 16829, 33039, 6416, -9714, -19070, 28784, 28784, -24103, -4681 };
 	const int32_t *k = video_range ? video : full, oy = (video_range ? 16 << 16 : 0) + (1 << 15), black = (int32_t)f->black;
 	const uint8_t *gamma = isp->gamma;
-	uint32_t x0, y0, cw, ch, off[4096];
-	uint8_t bits[4096];
+	uint32_t x0, y0, cw, ch, off[4096], first_cell, last_cell = 0;
+	uint16_t sample[2][2 * 4096 + 16];
 	int32_t m[3][3];
 	struct pipe p;
 	int r, b, g0, g1;
 
 	isp_crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	cell_places(f->bayer, &r, &b);
+	first_cell = x0 & ~7u;
 	g0 = r == 0 || b == 0 ? 1 : 0;
 	g1 = 3 - g0;
 	pipe_init(isp, &p);
@@ -698,8 +779,38 @@ fast_nv12(const struct isp *isp, const struct hakios_camera_frame *f, const uint
 
 		uint32_t to = isp->turned ? width - 1 - x : x;
 
-		off[to] = (cx >> 1) * 5;
-		bits[to] = (uint8_t)((cx & 1) * 2);
+		off[to] = cx;
+		last_cell = cx > last_cell ? cx : last_cell;
+	}
+	/* the shading: which of the grid's columns each pixel is after and how far, and where the next column begins */
+	const bool shaded = isp->lsc.on;
+	const uint32_t cells_w = f->width / 2, cells_h = f->height / 2;
+	float across[4096];
+	int32_t gain[3][4096];
+	uint16_t run[LSC_W + 1];
+	uint8_t column[LSC_W + 1];
+	int runs = 0;
+
+	if (shaded) {
+		int last = -1;
+
+		for (uint32_t x = 0; x < width; x++) {
+			uint32_t cx = (uint32_t)((((uint64_t)x0 << 16) + step * (isp->turned ? width - 1 - x : x)) >> 16);
+			float gx = cells_w > 1 ? (float)cx / (cells_w - 1) * (LSC_W - 1) : 0;
+			int at_column = (int)gx > LSC_W - 2 ? LSC_W - 2 : (int)gx;
+
+			across[x] = gx - at_column;
+			if (at_column != last) {
+				run[runs] = (uint16_t)x;
+				column[runs++] = (uint8_t)at_column;
+				last = at_column;
+			}
+		}
+		run[runs] = (uint16_t)width;
+	}
+	int32_t most[3];
+	for (int c = 0; c < 3; c++) {
+		most[c] = p.identity ? 32767 : (int32_t)(p.top[c] * (c == 1 ? 2 : 1) + 0.5f);
 	}
 	/* in steps, each over a line, so that the compiler can take many pixels at a time; nothing here overlaps */
 	int16_t c_r[4096], c_g[4096], c_b[4096];
@@ -708,18 +819,60 @@ fast_nv12(const struct isp *isp, const struct hakios_camera_frame *f, const uint
 	const uint32_t half = width / 2;
 
 	for (uint32_t row = first_row & ~1u; row + 1 < height && row < end_row; row += 2) {
+		if (shaded) {
+			uint32_t cy = y0 + (uint32_t)((uint64_t)(isp->turned ? height - 1 - row : row) * ch / height);
+			float gy = cells_h > 1 ? (float)cy / (cells_h - 1) * (LSC_H - 1) : 0;
+			int line = (int)gy > LSC_H - 2 ? LSC_H - 2 : (int)gy;
+
+			gy -= line;
+			for (int c = 0; c < 3; c++) {
+				const float *a = isp->lsc.gain[c][line], *n = isp->lsc.gain[c][line + 1];
+
+				for (int i = 0; i < runs; i++) {
+					int k = column[i];
+					float from = (a[k] * (1 - gy) + n[k] * gy) * 4096, by = (a[k + 1] * (1 - gy) + n[k + 1] * gy) * 4096 - from;
+					int32_t *restrict g = gain[c];
+
+					for (uint32_t x = run[i]; x < run[i + 1]; x++) {
+						g[x] = (int32_t)(from + by * across[x]);
+					}
+				}
+			}
+		}
 		for (uint32_t l = 0; l < 2; l++) {
 			uint32_t cy = y0 + (uint32_t)((uint64_t)(isp->turned ? height - 1 - row - l : row + l) * ch / height);
 			const uint8_t *restrict top = raw + (size_t)cy * 2 * f->stride, *restrict second = top + f->stride;
 
-			for (uint32_t x = 0; x < width; x++) {
-				const uint8_t *a = top + off[x], *c = second + off[x];
-				unsigned o = bits[x], la = a[4] >> (o * 2), lc = c[4] >> (o * 2);
-				int32_t v[4] = { a[o] << 2 | (la & 3), a[o + 1] << 2 | (la >> 2 & 3), c[o] << 2 | (lc & 3), c[o + 1] << 2 | (lc >> 2 & 3) };
+			unpack_cells(top, first_cell, last_cell, sample[0]);
+			unpack_cells(second, first_cell, last_cell, sample[1]);
+			const uint16_t (*restrict at_r)[2] = (const void *)(sample[r >> 1] + (r & 1));
+			const uint16_t (*restrict at_b)[2] = (const void *)(sample[b >> 1] + (b & 1));
+			const uint16_t (*restrict at_g0)[2] = (const void *)(sample[g0 >> 1] + (g0 & 1));
+			const uint16_t (*restrict at_g1)[2] = (const void *)(sample[g1 >> 1] + (g1 & 1));
 
-				c_r[x] = (int16_t)(v[r] - black);
-				c_g[x] = (int16_t)(v[g0] + v[g1] - 2 * black);
-				c_b[x] = (int16_t)(v[b] - black);
+			for (uint32_t x = 0; x < width; x++) {
+				uint32_t cx = off[x];
+
+				c_r[x] = (int16_t)(at_r[cx][0] - black);
+				c_g[x] = (int16_t)(at_g0[cx][0] + at_g1[cx][0] - 2 * black);
+				c_b[x] = (int16_t)(at_b[cx][0] - black);
+			}
+			for (int c = 0; c < 3; c++) {
+				int16_t *restrict value = c == 0 ? c_r : c == 1 ? c_g : c_b;
+				const int32_t *restrict g = gain[c];
+				const int32_t limit = most[c];
+
+				if (shaded) {
+					for (uint32_t x = 0; x < width; x++) {
+						int32_t w = (value[x] * g[x] + 2048) >> 12;
+
+						value[x] = (int16_t)(w > limit ? limit : w);
+					}
+				} else {
+					for (uint32_t x = 0; x < width; x++) {
+						value[x] = (int16_t)(value[x] > limit ? limit : value[x]);
+					}
+				}
 			}
 			for (int i = 0; i < 3; i++) {
 				const int32_t mr = m[i][0], mg = m[i][1], mb = m[i][2];
@@ -766,7 +919,7 @@ isp_render_nv12(const struct isp *isp, const struct hakios_camera_frame *f, cons
 {
 	uint8_t line[2][3 * 8192];
 
-	if (isp->fast && !isp->lsc.on && width <= 4096 && ((width | height) & 1) == 0) {
+	if (isp->fast && width <= 4096 && f->width <= 2 * 4096 && ((width | height) & 1) == 0) {
 		uint32_t x0, y0, cw, ch;
 
 		isp_crop(isp, f, width, height, &x0, &y0, &cw, &ch);

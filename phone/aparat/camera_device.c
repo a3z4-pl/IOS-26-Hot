@@ -540,6 +540,8 @@ struct stream {
 	bool            nabu_rear;
 	CFStringRef     port;
 	bool            af_now;         /* a focus asked for (AutoFocusNow and the like): a search at the next frame */
+	volatile float  ae_bias;        /* the exposure: the slider's factor, a tap's spot, kept as it is */
+	volatile bool   ae_spot, ae_locked;
 	bool            af_locked;      /* LockAFNow: no search but one asked for */
 	bool            recording;
 	float           af_window[4];   /* AFWindowParams: where to focus, as fractions of the frame (x0, y0, x1, y1) */
@@ -616,7 +618,7 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 	} else if (key_is(key, "TorchLevel")) {
 		value = number_f(s->torch_level);
 	} else if (key_is(key, "ExposureBias")) {
-		value = number_f(0);
+		value = number_i((int64_t)(s->ae_bias * 256 + 0.5f));
 	} else if (key_is(key, "VideoOutputConfigurations") || key_is(key, "VideoOutputsEnabled")) {
 		/*
 		 * ReadWrite, but the capture-graph builder reads these back while building the graph
@@ -1025,6 +1027,26 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		pthread_mutex_unlock(&s->lock);
 		return 0;
 	}
+	if (key_is(key, "ExposureBias")) {
+		/* the sun's slider, in 256ths: 256 as measured, 512 twice the light */
+		double bias = 256;
+
+		if (value != NULL && CFGetTypeID(value) == CFNumberGetTypeID()) {
+			CFNumberGetValue(value, kCFNumberDoubleType, &bias);
+		}
+		bias = bias < 4 ? 4 : bias > 65536 ? 65536 : bias;
+		s->ae_bias = (float)(bias / 256);
+		return 0;
+	}
+	if (key_is(key, "AEMeteringMode")) {
+		/* a tap: "MeteringModeSpot", of the window the focus gets (AFWindowParams); else the whole picture */
+		s->ae_spot = value != NULL && CFGetTypeID(value) == CFStringGetTypeID() && key_is(value, "MeteringModeSpot");
+		return 0;
+	}
+	if (key_is(key, "LockAENow") || key_is(key, "UnlockAENow")) {
+		s->ae_locked = key_is(key, "LockAENow");
+		return 0;
+	}
 	say_once("stream: set (not used)", key, value);
 	return 0;
 }
@@ -1357,8 +1379,8 @@ frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const
 	md_put(m, MD_SNR, number_f(40 - 10 * log10(total < 1 ? 1 : total)));
 	md_put(m, MD_AF_STATUS, number_i(focusing ? 2 : 0));
 	md_put(m, MD_FOCUSING, number_i(0));
-	md_put(m, MD_AE_STABLE, CFRetain(kCFBooleanTrue));
-	md_put(m, MD_AE_LOCKED, CFRetain(kCFBooleanFalse));
+	md_put(m, MD_AE_STABLE, CFRetain(isp->stable ? kCFBooleanTrue : kCFBooleanFalse));
+	md_put(m, MD_AE_LOCKED, CFRetain(isp->locked ? kCFBooleanTrue : kCFBooleanFalse));
 	md_put(m, MD_AWB_STABLE, CFRetain(kCFBooleanTrue));
 	md_put(m, MD_AWB_LOCKED, CFRetain(kCFBooleanFalse));
 	md_put(m, MD_AF_LOCKED, CFRetain(kCFBooleanFalse));
@@ -1379,6 +1401,8 @@ static bool
 deliver(struct stream *s, struct output *out, const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw,
     CFDictionaryRef metadata, CMTime pts, bool video_mode, struct finish_scratch *scratch)
 {
+	/* (a preview is shown at half this size: sharpening it cost a fifth of the camera's power and was not to be seen) */
+	const bool recording = __atomic_load_n(&s->recording, __ATOMIC_RELAXED);
 	bool still = strcmp(out->name, "StillImage") == 0;
 	CVPixelBufferRef pb = output_buffer(s, out, still);
 	uint32_t pf, width, height;
@@ -1405,7 +1429,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 
 	struct render_job job = {
 		.isp = isp, .f = f, .raw = raw, .pb = pb, .format = pf,
-		.width = width, .height = height, .pieces = height < 16 ? (height + 1) / 2 : 8,
+		.width = width, .height = height, .pieces = height < 16 ? (height + 1) / 2 : still || recording ? 8 : 4,   /* (a preview is ready in 7 ms on four cores) */
 		.still = still && pf != PF_BGRA, .full_bayer = still && pf != PF_BGRA,
 	};
 #if defined(HAKIOS_CAMERA_IPAD9)
@@ -1437,7 +1461,7 @@ deliver(struct stream *s, struct output *out, const struct isp *isp, const struc
 		usleep(200);
 	}
 	uint64_t rendered = mach_absolute_time();
-	if (!job.preview) {
+	if (!job.preview && (still || recording)) {
 		finish(&job, scratch);
 	}
 	if (video_mode && !still && pf != PF_BGRA) {
@@ -1620,10 +1644,13 @@ struct af {
 	bool            sweep;          /* ... and the whole travel measured */
 	float           sum_sharpness, sum_level;
 	unsigned        measured;
+	unsigned        rest;
 	uint32_t        fine_at[3];
 	float           fine[3];
 	unsigned        fine_next;
 };
+
+#define AF_WATCH_EVERY 4
 
 static bool
 af_searching(const struct af *af)
@@ -1727,6 +1754,10 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 	if (af->here < 2 && af_searching(af)) {
 		return;
 	}
+	/* in focus: a look at every fourth frame will do (each costs a core 7 ms) */
+	if (af->state == AF_WATCH && af->measured == 0 && ++af->rest % AF_WATCH_EVERY != 0) {
+		return;
+	}
 	sharpness = isp_sharpness(f, raw, window[0], window[1], window[2], window[3], &level);
 	af->sum_sharpness += sharpness;
 	af->sum_level += level;
@@ -1744,7 +1775,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 			af->unlike = 0;
 			return;
 		}
-		if (af->sharpness > 0 && ++af->unlike < 30) {
+		if (af->sharpness > 0 && ++af->unlike < 30 / AF_WATCH_EVERY) {
 			return;
 		}
 		af->state = AF_STEADY;
@@ -1982,6 +2013,10 @@ worker(void *context)
 			tuned_for = f->sensor;
 			load_tuning(&isp, f);
 		}
+		isp.bias = s->ae_bias;
+		isp.spot = s->ae_spot;
+		isp.locked = s->ae_locked;
+		memcpy(isp.window, s->af_window, sizeof(isp.window));
 		isp_measure(&isp, f, raw, &st);
 		isp_awb(&isp, &st);
 		/*
@@ -2000,11 +2035,12 @@ worker(void *context)
 			} else if (isp_ae(&isp, f, &st, &c)) {
 				ae_quiet = 0;
 				(void)cam_write(device, &c, sizeof(c));
-			} else if (isp.asked && (f->exposure_lines != isp.asked_lines || f->gain != isp.asked_gain)) {
+			} else if (isp_ae_pending(&isp, f)) {
 				ae_quiet = 0;
 			} else {
 				ae_quiet++;
 			}
+			isp.stable = ae_quiet >= 3;             /* (the app locks a tap's exposure once it is) */
 			float window[4];
 
 			pthread_mutex_lock(&s->lock);
@@ -2428,6 +2464,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	s->af_window[0] = s->af_window[1] = 0.3f;
 	s->af_window[2] = s->af_window[3] = 0.7f;
 	s->max_fps = 30;
+	s->ae_bias = 1;
 	s->camera = camera;
 	s->nabu_rear = nabu_rear;
 	s->port = port;
