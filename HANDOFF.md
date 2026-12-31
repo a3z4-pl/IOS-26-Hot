@@ -26,6 +26,13 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
      `zrodlo.c` hands on the frame's own exposure now, and `isp_ae` goes a part of the way from what it asked for last to what is right, so the delay is
      not in the loop. At the window: 155.0 to 156.0 over 150 frames, no change of exposure; there from black in 0.7 s. Exposures of 10 ms and more are
      whole periods of 100 Hz light (lamps not looked at yet). 30 frames a second on the display in daylight.
+  10. **Far things were blurred in photographs** (user's, through a window). Three causes, all in `camera_device.c`: (a) the sweep took its first place for the top when
+     the next two were worse, and a climb ended on the noise of a sky: now always a whole sweep, a top needs a slope on both sides, and with nothing to focus on the
+     lens goes to 165 (`AF_REST`; a town some hundred metres off is sharpest at 165 to 178); (b) the shutter did not wait: now 45 frames at most for a search
+     that is on or that the picture asks for; (c) **only the first tap of a session focused**: `_doFocusNow` returns while the last one is not known done, and
+     `_FigImageControl_Focus` learns that only from frames with AFStatus (2 looking, 4 done), FocusNowCommandID (the command's `CommandID`), AFStable and
+     FocusPeakSumArray (16 numbers), all four. On the phone: six taps, six searches (CommandID 1 to 6); a shutter pressed 0.5 s after a tap gave its picture
+     after the search, sharp. The search itself still takes 1 to 2 s; near things after this change not looked at.
   Not checked: zoom above 1x in a photograph (it may be applied twice), a recorded video (no microphone yet), the preview after a real boot of mios48. **Phone face down on a desk = false touches**: the panel reported a finger at one place (582, 2131) for 45 minutes, which changed the mode and held the shutter. Look at the `stfts: so far` lines before blaming the app.
 - **2026-12-31 00:30, the Camera icon, and a camera that went black after some 40 starts.** On top of `mios46`, live; all of it is in `recovery-mios47.img` (built, not flashed). Observed:
   1. Camera.app has the tag `still-camera` and MobileGestalt says there is no camera, so SpringBoard hid the icon. `turnip-wrapper/ikona.h` answers `-[SBApplicationInfo tags]` without it; the icon is on the first page and opens the camera. Off: `/private/var/local/bez-ikony-aparatu`.

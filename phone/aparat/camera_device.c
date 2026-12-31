@@ -87,7 +87,7 @@ static CFStringRef port_front;          /* kFigCapturePortType_FrontFacingCamera
 enum {
 	MD_PORT, MD_PTS, MD_EXPOSURE, MD_AGC, MD_ISP_DGAIN, MD_SENSOR_DGAIN, MD_ISO_BASE, MD_FRAME_RATE, MD_LUX, MD_SNR,
 	MD_AF_STATUS, MD_FOCUSING, MD_AE_STABLE, MD_AE_LOCKED, MD_AWB_STABLE, MD_AWB_LOCKED, MD_AF_LOCKED, MD_ZOOM,
-	MD_FLASH_FIRED, MD_KEYS
+	MD_FLASH_FIRED, MD_FOCUS_COMMAND, MD_AF_STABLE, MD_FOCUS_PEAKS, MD_KEYS
 };
 static const char *const md_names[MD_KEYS] = {
 	"kFigCaptureStreamMetadata_PortType", "kFigCaptureSampleBufferAttachmentKey_OriginalPresentationTimeStamp",
@@ -97,6 +97,8 @@ static const char *const md_names[MD_KEYS] = {
 	"kFigCaptureStreamMetadata_FocusingMethod", "kFigCaptureStreamMetadata_AEStable", "kFigCaptureStreamMetadata_AELocked",
 	"kFigCaptureStreamMetadata_AWBStable", "kFigCaptureStreamMetadata_AWBLocked", "kFigCaptureStreamMetadata_AFLocked",
 	"kFigCaptureStreamMetadata_ZoomFactor", "kFigCaptureStreamMetadata_FlashFired",
+	"kFigCaptureStreamMetadata_FocusNowCommandID", "kFigCaptureStreamMetadata_AFStable",
+	"kFigCaptureStreamMetadata_FocusPeakSumArray",
 };
 static CFStringRef md_key[MD_KEYS];
 static CFStringRef md_attachment;       /* kFigCaptureSampleBufferAttachmentKey_MetadataDictionary */
@@ -539,6 +541,7 @@ struct stream {
 	const struct camera *camera;
 	bool            nabu_rear;
 	CFStringRef     port;
+	int64_t         af_command;     /* the CommandID of the last FocusNow */
 	bool            af_now;         /* a focus asked for (AutoFocusNow and the like): a search at the next frame */
 	volatile float  ae_bias;        /* the exposure: the slider's factor, a tap's spot, kept as it is */
 	volatile bool   ae_spot, ae_locked;
@@ -1021,6 +1024,12 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 			s->af_now = false;
 		} else if (key_is(key, "AutoFocusNow") || key_is(key, "ContinuousAutoFocusNow") || key_is(key, "FocusNow") ||
 		    key_is(key, "PeakTrackingFocusNow")) {
+			CFTypeRef id = value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID() ?
+			    CFDictionaryGetValue(value, CFSTR("CommandID")) : NULL;
+
+			if (id != NULL && CFGetTypeID(id) == CFNumberGetTypeID()) {
+				CFNumberGetValue(id, kCFNumberSInt64Type, &s->af_command);
+			}
 			s->af_locked = false;
 			s->af_now = true;
 		}
@@ -1351,7 +1360,7 @@ md_put(CFMutableDictionaryRef m, int key, CFTypeRef value)
 
 /* the frame's metadata, as H10ISP's stream gives them (see md_names) */
 static CFDictionaryRef
-frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *st, CFStringRef port, bool focusing,
+frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *st, CFStringRef port, bool focusing, int64_t focus_command,
     bool flash_fired)
 {
 	CFMutableDictionaryRef m;
@@ -1377,7 +1386,31 @@ frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const
 	md_put(m, MD_FRAME_RATE, number_f(fps));
 	md_put(m, MD_LUX, number_i((int64_t)(lux + 0.5)));
 	md_put(m, MD_SNR, number_f(40 - 10 * log10(total < 1 ? 1 : total)));
-	md_put(m, MD_AF_STATUS, number_i(focusing ? 2 : 0));
+	/*
+	 * 2: looking, 4: done; and the number of the FocusNow this answers (its CommandID). Without the number
+	 * _FigImageControl_Focus waited for the first tap's focus for ever, and sent no other. It looks at none of it unless
+	 * AFStable and FocusPeakSumArray are there too: the sums (16) are its own judge of a changed scene, which is ours to
+	 * tell (AF_WATCH), so they never change.
+	 */
+	md_put(m, MD_AF_STABLE, CFRetain(focusing ? kCFBooleanFalse : kCFBooleanTrue));
+	{
+		static CFArrayRef peaks;
+
+		if (peaks == NULL) {
+			CFNumberRef one = number_i(1000);
+			const void *sums[16];
+
+			for (int i = 0; i < 16; i++) {
+				sums[i] = one;
+			}
+			peaks = CFArrayCreate(NULL, sums, 16, &kCFTypeArrayCallBacks);
+		}
+		md_put(m, MD_FOCUS_PEAKS, peaks != NULL ? CFRetain(peaks) : NULL);
+	}
+	md_put(m, MD_AF_STATUS, number_i(focusing ? 2 : 4));
+	if (focus_command > 0) {
+		md_put(m, MD_FOCUS_COMMAND, number_i(focus_command));
+	}
 	md_put(m, MD_FOCUSING, number_i(0));
 	md_put(m, MD_AE_STABLE, CFRetain(isp->stable ? kCFBooleanTrue : kCFBooleanFalse));
 	md_put(m, MD_AE_LOCKED, CFRetain(isp->locked ? kCFBooleanTrue : kCFBooleanFalse));
@@ -1620,12 +1653,14 @@ enum { AF_WATCH, AF_STEADY, AF_CLIMB, AF_SWEEP, AF_FINE_SEARCH, AF_SETTLE };
 #define AF_STEP         160
 #define AF_COARSE       45
 #define AF_FINE         20
+#define AF_REST         165             /* where nothing has an edge (a sky): where a town some hundred metres off was sharpest */
 #else
 #define AF_NEAR         16              /* (off the stop at 0) */
 #define AF_FAR          768             /* (its module file's actuator region goes to 700; near 1023 the PM8008i's LDO5 said over-current) */
 #define AF_STEP         96
 #define AF_COARSE       96
 #define AF_FINE         48
+#define AF_REST         AF_NEAR
 #endif
 
 struct af {
@@ -1648,6 +1683,8 @@ struct af {
 	uint32_t        fine_at[3];
 	float           fine[3];
 	unsigned        fine_next;
+	unsigned        swept;          /* places looked at in this sweep */
+	bool            first_best;     /* ... the sharpest is the first of them */
 };
 
 #define AF_WATCH_EVERY 4
@@ -1771,7 +1808,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 	switch (af->state) {
 	case AF_WATCH:
 		if (locked || (nabu_rear && sharpness == 0) ||
-		    (af->sharpness > 0 && sharpness > af->sharpness * 0.5f && level > af->level * 0.6f && level < af->level * 1.6f)) {
+		    (af->sharpness > 0 && sharpness > af->sharpness * 0.5f && sharpness < af->sharpness * 2 && level > af->level * 0.6f && level < af->level * 1.6f)) {
 			af->unlike = 0;
 			return;
 		}
@@ -1780,7 +1817,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 		}
 		af->state = AF_STEADY;
 		af->steady = 0;
-		af->sweep = nabu_rear;
+		af->sweep = true;               /* (climbing from where it is ended on the noise of a sky, or half way) */
 		af->last_sharpness = sharpness;
 		af->last_level = level;
 		return;
@@ -1799,6 +1836,8 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 		if (af->sweep) {
 			af->sweep = false;
 			af->state = AF_SWEEP;
+			af->swept = 0;
+			af->first_best = false;
 			af->best_sharpness = -1;
 			af->least_sharpness = -1;
 			af->best = af->at;
@@ -1849,18 +1888,27 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 			af->best = af->at;
 			af->best_sharpness = sharpness;
 			af->worse = 0;
+			af->first_best = af->swept == 0;
 		} else if (sharpness < af->best_sharpness * 0.85f) {
 			af->worse++;
 		}
 		if (af->least_sharpness < 0 || sharpness < af->least_sharpness) {
 			af->least_sharpness = sharpness;
 		}
-		bool past = af->worse >= 2 && af->best_sharpness > af->least_sharpness * 1.25f;
+		af->swept++;
+		/* over the top only with a slope on both sides: the first place looked at was taken for the top, and far things stayed blurred */
+		bool past = af->worse >= 2 && !af->first_best && af->best_sharpness > af->least_sharpness * 1.6f;
 		int next = (int)af->at + af->way * AF_COARSE;
 
 		next = next < AF_NEAR ? AF_NEAR : next > (int)af->limit ? (int)af->limit : next;
 		if (!past && (uint32_t)next != af->at) {
 			af_go(device, af, (uint32_t)next);
+			return;
+		}
+		if (af->best_sharpness < af->least_sharpness * 1.3f || af->best_sharpness < 0.004f) {
+			say("focus: nothing to focus on (%.4f to %.4f)", af->least_sharpness, af->best_sharpness);
+			af->state = AF_SETTLE;
+			af_go(device, af, AF_REST);
 			return;
 		}
 		af_fine_start(device, af);
@@ -1933,6 +1981,7 @@ worker(void *context)
 	bool switched = false, af_started = false;
 	bool still_requested = false, still_fallback = false, full_available = s->nabu_rear;
 	bool flash_active = false;
+	int64_t af_command = 0;
 	unsigned ae_quiet = 0, af_frames = 0, shutter_wait = 0, flash_skip = 0;
 	float lux = -1, cct = -1, flash_restore_level = 0;
 	struct af af = { .limit = s->nabu_rear ? NABU_VCM_MAX : AF_FAR };
@@ -2046,6 +2095,9 @@ worker(void *context)
 			pthread_mutex_lock(&s->lock);
 			bool locked = s->af_locked;
 			bool asked = s->af_now;
+			if (asked) {
+				af_command = s->af_command;     /* (answered from here on, by a search that is on) */
+			}
 			if (f->focus != HAKIOS_CAMERA_NO_FOCUS) {
 				s->af_now = false;
 			}
@@ -2062,10 +2114,10 @@ worker(void *context)
 		}
 		s->frames++;
 
-		bool focusing = s->nabu_rear && !full && f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH;
+		bool focusing = !full && f->focus != HAKIOS_CAMERA_NO_FOCUS && af.state != AF_WATCH;
 		bool flash_fired = flash_active && flash_skip == 0 && (full || !still_requested);
 		void *pool = objc_autoreleasePoolPush();
-		CFDictionaryRef metadata = frame_metadata(&isp, f, &st, s->port, focusing, flash_fired);
+		CFDictionaryRef metadata = frame_metadata(&isp, f, &st, s->port, focusing, af_command, flash_fired);
 
 		/*
 		 * Only once the graph has started the stream. The PixelBufferHandler reaches into the source node
@@ -2134,6 +2186,21 @@ worker(void *context)
 			}
 			if (s->stills_wanted == 0) {
 				continue;
+			}
+			/*
+			 * A photograph waits (1.5 s at most) for a search that is on, and for one the picture asks for: taken right after the
+			 * phone was turned to something else it had the last thing's focus.
+			 */
+			if (f->focus != HAKIOS_CAMERA_NO_FOCUS && shutter_wait < 45) {
+				if (shutter_wait == 0 && af.state == AF_WATCH && af.unlike > 0 && !s->af_locked) {
+					af.state = AF_STEADY;
+					af.sweep = true;
+				}
+				if (af.state != AF_WATCH) {
+					af.now = true;
+					shutter_wait++;
+					continue;
+				}
 			}
 			if (flash_active && flash_skip > 0) {
 				flash_skip--;
